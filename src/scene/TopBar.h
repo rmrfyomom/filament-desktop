@@ -49,7 +49,6 @@ private:
     };
     struct Pill {
         Entity entity;
-        RoundedBox box;
         filament::MaterialInstance* mi = nullptr;
         Label number;
         Spring width{ 26.0f, 300.0f, 26.0f };
@@ -59,11 +58,12 @@ private:
     };
 
     void placeLabel(Gfx& gfx, Label& l, float cx, float cy, float z, Screen const& s);
+    void flatRect(Gfx& gfx, utils::Entity e, filament::MaterialInstance* mi, float3 centre, float w, float h,
+                  float unitsPerPt, float3 color, float opacity);
 
     Theme mTheme;
     RoundedBox mBarBox;
     Entity mBar, mBarShadow, mHighlight;
-    RoundedBox mHighlightBox;
     filament::MaterialInstance *miBar = nullptr, *miShadow = nullptr, *miHighlight = nullptr;
     Label mLogo;
     std::vector<Pill> mPills;

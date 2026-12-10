@@ -54,27 +54,17 @@ void TopBar::create(Gfx& gfx, Theme const& theme, Screen const& screen) {
         gfx.setVisible(mBarShadow, false);
     }
 
-    miHighlight = gfx.instance(Mat::LitColor);
-    miHighlight->setParameter("baseColor", float3(0.92f, 0.92f, 0.97f));
-    miHighlight->setParameter("roughness", 0.35f);
-    miHighlight->setParameter("metallic", 0.0f);
-    miHighlight->setParameter("clearCoat", 0.6f);
-    miHighlight->setParameter("emissive", float3(0.08f));
-    mHighlightBox.create(gfx.engine(), float3{ 0.3f, 0.11f, 0.02f }, float3{ 0.1f, 0.1f, 0.0199f }, 5, false);
-    mHighlight = gfx.createRenderable(mHighlightBox.mesh(), miHighlight);
+    // The top bar is flat: pills and the hover highlight are anti-aliased rounded rectangles
+    // drawn on quads (SDF), drawn before the labels on top of them.
+    miHighlight = gfx.instance(Mat::SoftShadow);
+    mHighlight = gfx.createRenderable(gfx.quad, miHighlight, { .priority = 2 });
 
     mLogo.create(gfx);
 
     for (int i = 0; i < 4; ++i) {
         Pill p;
-        p.mi = gfx.instance(Mat::LitColor);
-        p.mi->setParameter("roughness", 0.3f);
-        p.mi->setParameter("metallic", 0.0f);
-        p.mi->setParameter("clearCoat", 1.0f);
-        p.mi->setParameter("emissive", float3(0.0f));
-        p.box.create(gfx.engine(), float3{ 0.13f, kPillH * k * 0.5f, 0.05f },
-                     float3{ kPillH * k * 0.5f - 1e-4f, kPillH * k * 0.5f - 1e-4f, 0.0499f }, 6, false);
-        p.entity = gfx.createRenderable(p.box.mesh(), p.mi);
+        p.mi = gfx.instance(Mat::SoftShadow);
+        p.entity = gfx.createRenderable(gfx.quad, p.mi, { .priority = 2 });
         p.number.create(gfx);
         mPills.push_back(std::move(p));
     }
@@ -147,16 +137,12 @@ void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State con
         p.press.update(dt);
         float w = p.width.value;
         p.x = x + w * 0.5f;
-        p.box.resize(gfx.engine(), float3{ w * k * 0.5f, kPillH * k * 0.5f, 0.05f });
         float a = clamp01(p.active.value);
-        float3 c = mTheme.pillColor * (1.0f - a) + mTheme.pillActiveColor * a;
-        p.mi->setParameter("baseColor", c);
-        p.mi->setParameter("emissive", mTheme.pillActiveColor * (0.15f * a));
-        float z = kFrontZ + 0.012f + 0.03f * a - p.press.value * 0.04f;
-        float s = screen.scaleAt(z);
-        // only the selected desktop has a pill behind its number; it grows in on switch
-        float grow = std::max(a, 1e-3f);
-        gfx.setTransform(p.entity, mat4f::translation(screen.toWorld(p.x, cy, z)) * mat4f::scaling(float3(s * grow)));
+        float z = kFrontZ + 0.012f;
+        // only the selected desktop has a pill behind its number; it fades and grows in
+        float press = 1.0f - p.press.value * 0.08f;
+        flatRect(gfx, p.entity, p.mi, screen.toWorld(p.x, cy, z), w * (0.6f + 0.4f * a) * press,
+                 kPillH * (0.6f + 0.4f * a) * press, k * screen.scaleAt(z), mTheme.pillActiveColor, a);
         TextStyle ns = primary;
         ns.size = 11.0f;
         ns.weight = active ? 700 : (occupied ? 600 : 400);
@@ -227,11 +213,9 @@ void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State con
     mHiW.update(dt);
     mHiA.update(dt);
     float ha = clamp01(mHiA.value);
-    mHighlightBox.resize(gfx.engine(), float3{ std::max(mHiW.value, 24.0f) * k * 0.5f, 0.11f, 0.02f });
     float hz = kFrontZ - 0.012f;
-    float hs = screen.scaleAt(hz);
-    gfx.setTransform(mHighlight, mat4f::translation(screen.toWorld(mHiX.value, cy, hz)) *
-                                     mat4f::scaling(float3{ ha < 0.01f ? 1e-4f : hs, hs * std::max(ha, 0.001f), hs }));
+    flatRect(gfx, mHighlight, miHighlight, screen.toWorld(mHiX.value, cy, hz), std::max(mHiW.value, 24.0f), 22.0f,
+             k * screen.scaleAt(hz), float3(1.0f), ha * 0.55f);
 }
 
 void TopBar::press(Hit const& h) {
@@ -256,6 +240,22 @@ TopBar::Hit TopBar::hitTest(float x, float y) const {
 
 float TopBar::bottom() const { return kBarTop + kBarH; }
 
+// Flat rounded rectangle (fully rounded ends) of w x h points, centred at `centre`.
+void TopBar::flatRect(Gfx& gfx, Entity e, MaterialInstance* mi, float3 centre, float w, float h, float unitsPerPt,
+                      float3 color, float opacity) {
+    float2 half{ w * 0.5f, h * 0.5f };
+    float2 quadHalf = half + 1.5f;   // room for the anti-aliased edge
+    mi->setParameter("quadHalf", quadHalf);
+    mi->setParameter("rectHalf", half);
+    mi->setParameter("radius", half.y);
+    mi->setParameter("blur", 0.9f / mScreen.dpr);
+    mi->setParameter("opacity", opacity);
+    mi->setParameter("color", color);
+    gfx.setTransform(e, mat4f::translation(centre) *
+                            mat4f::scaling(float3{ quadHalf.x * 2.0f * unitsPerPt, quadHalf.y * 2.0f * unitsPerPt, 1.0f }));
+    if (opacity < 0.003f) gfx.setTransform(e, mat4f::scaling(float3(0.0f)));
+}
+
 void TopBar::destroy(Gfx& gfx) {
     gfx.destroyEntity(mBar);
     gfx.destroyEntity(mBarShadow);
@@ -263,13 +263,11 @@ void TopBar::destroy(Gfx& gfx) {
     mLogo.destroy(gfx);
     for (auto& p : mPills) {
         gfx.destroyEntity(p.entity);
-        p.box.destroy(gfx.engine());
         p.number.destroy(gfx);
     }
     for (auto& m : mMenus) m.label.destroy(gfx);
     for (auto& s : mStatus) { s.label.destroy(gfx); s.extra.destroy(gfx); }
     mBarBox.destroy(gfx.engine());
-    mHighlightBox.destroy(gfx.engine());
 }
 
 } // namespace fd

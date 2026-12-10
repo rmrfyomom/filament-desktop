@@ -38,6 +38,7 @@ struct Theme {
     float4 textPrimary;       // sRGB, used by the rasterizer
     float4 textSecondary;
     float3 accent;                 // selection / active state colour (white in the light theme)
+    float3 gridColor;              // cell lines on the ground
     float3 pillColor, pillActiveColor;
     float4 pillActiveText;
 
@@ -70,19 +71,21 @@ inline float3 hex(unsigned rgb) {
 inline Theme Theme::light() {
     Theme t;
     t.kind = Kind::Light;
-    t.skyZenith = hex(0x7fa2ff);
-    t.skyMid = hex(0xc8b9ff);
-    t.skyHorizon = hex(0xffdccb);
-    t.groundBounce = hex(0xe9d9f2);
+    // White takes most of the picture; it grades up into a clear cyan day sky.
+    t.skyZenith = hex(0x1fa3f0);
+    t.skyMid = hex(0x8fd6ff);
+    t.skyHorizon = hex(0xffffff);
+    t.groundBounce = hex(0xf4f8fb);
     t.sunColor = hex(0xfff1df);
     t.sunIntensity = 2.0f;
     t.iblIntensity = 0.62f;
     t.sunDirection = normalize(float3{ 0.55f, -0.62f, -0.56f });
-    t.fogColor = hex(0xf3dcef);
+    t.fogColor = hex(0xf7fbff);
     t.softboxIntensity = 20.0f;
 
-    t.duneLow = hex(0xd9c7f0);
-    t.duneHigh = hex(0xffd9c4);
+    t.duneLow = hex(0xf6f9fc);
+    t.duneHigh = hex(0xffffff);
+    t.gridColor = hex(0x8fcff5);
     t.shapeColors[0] = { hex(0xff9eb5), 0.25f };   // rose
     t.shapeColors[1] = { hex(0x9fd8ff), 0.15f };   // sky
     t.shapeColors[2] = { hex(0xb9a6ff), 0.3f };    // lilac

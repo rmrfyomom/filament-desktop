@@ -41,7 +41,7 @@ float3 skyRadiance(float3 d, Theme const& th, bool studio) {
     float3 col;
     if (d.y >= 0.0f) {
         float t = std::pow(d.y, 0.6f);
-        float a = smoothstep(0.0f, 0.35f, t), b = smoothstep(0.3f, 1.0f, t);
+        float a = smoothstep(0.04f, 0.4f, t), b = smoothstep(0.3f, 0.9f, t);
         col = th.skyHorizon * (1.0f - a) + th.skyMid * a;
         col = col * (1.0f - b) + th.skyZenith * b;
     } else {
@@ -51,7 +51,7 @@ float3 skyRadiance(float3 d, Theme const& th, bool studio) {
     // warm haze on the horizon in front of the viewer
     float3 glowDir = normalize(float3{ -0.25f, 0.05f, -1.0f });
     float g = std::max(dot(d, glowDir), 0.0f);
-    col += float3{ 1.0f, 0.72f, 0.6f } * (std::pow(g, 10.0f) * 0.55f + std::pow(g, 60.0f) * 0.6f);
+    col += float3{ 1.0f, 0.98f, 0.95f } * (std::pow(g, 10.0f) * 0.35f + std::pow(g, 60.0f) * 0.4f);
 
     if (studio) {
         float S = th.softboxIntensity;

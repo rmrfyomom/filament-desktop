@@ -1,11 +1,14 @@
-// Rolling dunes in the background: colour graded by height, soft sheen.
+// Rolling dunes in the background: colour graded by height, soft sheen, and thin cell
+// lines (a ground grid) draped over them.
 material {
     name : Terrain,
     shadingModel : lit,
     parameters : [
         { type : float3, name : lowColor },
         { type : float3, name : highColor },
-        { type : float2, name : heightRange }
+        { type : float2, name : heightRange },
+        { type : float3, name : gridColor },
+        { type : float,  name : gridCell }      // world units between lines
     ],
     variables : [ objPos ],
     requires : [ position ]
@@ -21,7 +24,15 @@ fragment {
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
         float t = smoothstep(materialParams.heightRange.x, materialParams.heightRange.y, variable_objPos.y);
-        material.baseColor = float4(mix(materialParams.lowColor, materialParams.highColor, t), 1.0);
+        float3 col = mix(materialParams.lowColor, materialParams.highColor, t);
+        // anti-aliased grid lines about one pixel wide, fading out where cells get too small
+        float2 g = variable_objPos.xz / materialParams.gridCell;
+        float2 fw = max(fwidth(g), float2(1e-4));
+        float2 d = abs(fract(g - 0.5) - 0.5) / fw;
+        float line = 1.0 - min(min(d.x, d.y), 1.0);
+        line *= 1.0 - smoothstep(0.15, 0.45, max(fw.x, fw.y));
+        col = mix(col, materialParams.gridColor, line * 0.55);
+        material.baseColor = float4(col, 1.0);
         material.roughness = 0.7;
         material.reflectance = 0.3;
         material.sheenColor = float3(0.18);

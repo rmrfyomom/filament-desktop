@@ -54,6 +54,8 @@ void Background::create(Gfx& gfx, Theme const& th) {
     tmi->setParameter("lowColor", th.duneLow);
     tmi->setParameter("highColor", th.duneHigh);
     tmi->setParameter("heightRange", float2{ -2.0f, 9.0f });
+    tmi->setParameter("gridColor", th.gridColor);
+    tmi->setParameter("gridCell", 3.0f);
     gfx.createRenderable(mTerrain, tmi, { .castShadows = true, .receiveShadows = true }, mRoot);
 
     struct Spec { Shape::Kind kind; float3 pos; float size; int color; float metallic; float clearCoat; };

@@ -16,6 +16,7 @@ namespace {
 
 constexpr float kThick = 0.14f;
 constexpr float kRadius = 0.10f;
+constexpr bool kWindowShadow = false;
 constexpr float kButtonR = 6.0f;
 constexpr float kButtonX0 = 18.0f;
 constexpr float kButtonStep = 20.0f;
@@ -53,6 +54,8 @@ WindowLayer::View& WindowLayer::createView(Gfx& gfx, Window const& w, Dock const
 
     v.miShadow = gfx.instance(Mat::SoftShadow);
     v.shadow = gfx.createRenderable(gfx.quad, v.miShadow, { .priority = 3 }, v.root);
+    // The drop shadow looked painted on; windows float without one (kept for themes that want it).
+    if (!kWindowShadow) gfx.setVisible(v.shadow, false);
 
     for (int i = 0; i < 3; ++i) {
         // flat, unlit discs lying on the title bar, like macOS
