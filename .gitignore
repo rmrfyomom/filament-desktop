@@ -4,3 +4,4 @@ third_party/filament/
 .DS_Store
 .cache/
 assets/icons/
+tmp/
