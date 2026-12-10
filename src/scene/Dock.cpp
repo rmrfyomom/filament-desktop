@@ -19,6 +19,7 @@ constexpr float kMagnify = 0.55f;
 constexpr float kShelfH = 20.0f;        // shelf thickness on screen (points)
 constexpr float kShelfDepth = 1.1f;     // world units front-to-back
 constexpr float kShelfBottom = 12.0f;
+constexpr bool kShowShelf = false;
 constexpr float kDockZ = 3.0f;
 constexpr float kCornerSize = 124.0f;
 constexpr float kCornerZ = 3.4f;
@@ -66,6 +67,12 @@ void Dock::create(Gfx& gfx, Theme const& theme, std::vector<AppInfo> const& apps
 
     miShelfShadow = gfx.instance(Mat::SoftShadow);
     mShelfShadow = gfx.createRenderable(gfx.quad, miShelfShadow, { .priority = 3 });
+    // The shelf is hidden: the cubes just hang above the bottom edge. Kept (and still laid
+    // out every frame) so it can come back with one flag.
+    if (!kShowShelf) {
+        gfx.setVisible(mShelf, false);
+        gfx.setVisible(mShelfShadow, false);
+    }
     miCornerShadow = gfx.instance(Mat::SoftShadow);
     mCornerShadow = gfx.createRenderable(gfx.quad, miCornerShadow, { .priority = 3 });
 
@@ -92,6 +99,7 @@ void Dock::create(Gfx& gfx, Theme const& theme, std::vector<AppInfo> const& apps
         it.miGlass->setParameter("glowColor", theme.glassGlow);
         it.miGlass->setParameter("rimColor", theme.glassRim);
         it.miGlass->setParameter("lightDir", normalize(float3{ -0.45f, 0.8f, 0.4f }));
+        it.miGlass->setParameter("edgeBend", 0.9f);
         it.glass = gfx.createRenderable(gfx.glassCube, it.miGlass, {}, it.root);
 
         it.miDot = gfx.instance(Mat::LitColor);
@@ -295,7 +303,7 @@ void Dock::update(Gfx& gfx, float t, float dt, Screen const& screen, State const
         gfx.setTransform(it.glass, rot);
         gfx.setTransform(it.sprite, billboard(wp, cam) * mat4f::scaling(float3{ kIconScale, kIconScale, 1.0f }));
         it.miGlass->setParameter("highlight", it.glow.value);
-        it.miGlass->setParameter("thickness", size * 0.18f);
+        it.miGlass->setParameter("thickness", size * 0.4f);
 
         // running indicator on the shelf's front edge
         float dz = kDockZ + kShelfDepth * 0.5f + 0.01f;

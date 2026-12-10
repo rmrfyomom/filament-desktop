@@ -45,7 +45,7 @@ private:
         Entity buttons[3];
         filament::MaterialInstance* miBtn[3] = {};
         Label glyphs[3];
-        RoundedBox box;
+        ExtrudedRoundedRect box;
         filament::MaterialInstance *miSlab = nullptr, *miShadow = nullptr;
         Label title;
         Spring x{ 0, 260, 30 }, y{ 0, 260, 30 }, w{ 0, 260, 30 }, h{ 0, 260, 30 };

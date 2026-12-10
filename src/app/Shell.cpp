@@ -107,10 +107,10 @@ bool Shell::init(SDL_Window* window, void* nativeLayer, ShellOptions const& opti
 void Shell::setupView() {
     View& v = *mView;
     v.setPostProcessingEnabled(true);
-    // MSAA 4x for geometry edges + FXAA on top for shader aliasing (thin highlights, text quads).
-    v.setAntiAliasing(View::AntiAliasing::FXAA);
-    // customResolve tone-maps samples before averaging, which tames HDR sparkle on glass edges
-    v.setMultiSampleAntiAliasingOptions({ .enabled = true, .sampleCount = 4, .customResolve = true });
+    // No MSAA / FXAA: edges are left to the display's density (plus the supersampling below
+    // on low-DPI screens).
+    v.setAntiAliasing(View::AntiAliasing::NONE);
+    v.setMultiSampleAntiAliasingOptions({ .enabled = false });
 
     View::AmbientOcclusionOptions ao;
     ao.enabled = true;

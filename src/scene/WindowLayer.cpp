@@ -48,8 +48,7 @@ WindowLayer::View& WindowLayer::createView(Gfx& gfx, Window const& w, Dock const
     v.miSlab->setParameter("titleColor", mTheme.windowTitle);
     v.miSlab->setParameter("edgeColor", mTheme.windowEdge);
     v.miSlab->setParameter("titleHeight", kTitleH * k);
-    v.box.create(gfx.engine(), float3{ w.rect.w * k * 0.5f, w.rect.h * k * 0.5f, kThick * 0.5f },
-                 float3{ kRadius, kRadius, kThick * 0.5f - 1e-4f }, 6, true);
+    v.box.create(gfx.engine(), float2{ w.rect.w * k * 0.5f, w.rect.h * k * 0.5f }, kRadius, kThick, 10);
     v.slab = gfx.createRenderable(v.box.mesh(), v.miSlab, {}, v.root);
 
     v.miShadow = gfx.instance(Mat::SoftShadow);
@@ -185,7 +184,7 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
         v.tiltY.update(dt);
 
         float wW = std::max(v.w.value, 60.0f), wH = std::max(v.h.value, 60.0f);
-        v.box.resize(gfx.engine(), float3{ wW * k * 0.5f, wH * k * 0.5f, kThick * 0.5f });
+        v.box.resize(gfx.engine(), float2{ wW * k * 0.5f, wH * k * 0.5f });
 
         // presence easing: a swoop out of (or back into) the app's cube
         bool growing = v.phase == Phase::Opening || v.phase == Phase::Restoring || v.phase == Phase::Live;

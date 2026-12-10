@@ -182,6 +182,106 @@ void RoundedBox::destroy(Engine& engine) {
     mMesh = {};
 }
 
+// ---- ExtrudedRoundedRect ------------------------------------------------------------------
+
+void ExtrudedRoundedRect::create(Engine& engine, float2 half, float r, float depth, int segs) {
+    mHalf = half;
+    mRadius = r;
+    mDepth = depth;
+    MeshData md;
+    // outline, counter-clockwise seen from the front, starting at the top-right corner
+    struct OutlinePt { float2 sign, offset; float2 normal; };
+    std::vector<OutlinePt> outline;
+    const float2 signs[4] = { { 1, 1 }, { -1, 1 }, { -1, -1 }, { 1, -1 } };
+    for (int c = 0; c < 4; ++c) {
+        float a0 = float(c) * kPi * 0.5f;
+        for (int i = 0; i <= segs; ++i) {
+            float a = a0 + float(i) / segs * kPi * 0.5f;
+            float2 n{ std::cos(a), std::sin(a) };
+            outline.push_back({ signs[c], n * r, n });
+        }
+    }
+    const int n = int(outline.size());
+    auto add = [&](float2 sign, float2 off, float z, float3 nrm, bool front) {
+        mSign.push_back(sign);
+        mOffset.push_back(off);
+        mZ.push_back(z);
+        mFront.push_back(front ? 1 : 0);
+        md.normals.push_back(nrm);
+        return uint16_t(mSign.size() - 1);
+    };
+    for (float side : { 1.0f, -1.0f }) {
+        float z = side * depth * 0.5f;
+        uint16_t centre = add({ 0, 0 }, { 0, 0 }, z, { 0, 0, side }, side > 0);
+        uint16_t first = uint16_t(mSign.size());
+        for (auto const& o : outline) add(o.sign, o.offset, z, { 0, 0, side }, side > 0);
+        for (int i = 0; i < n; ++i) {
+            uint16_t a = first + uint16_t(i), b = first + uint16_t((i + 1) % n);
+            if (side > 0) md.indices.insert(md.indices.end(), { centre, a, b });
+            else md.indices.insert(md.indices.end(), { centre, b, a });
+        }
+    }
+    // side walls: smooth around the corners, separate vertices from the caps (crisp edges)
+    uint16_t wall = uint16_t(mSign.size());
+    for (auto const& o : outline) {
+        add(o.sign, o.offset, depth * 0.5f, { o.normal.x, o.normal.y, 0 }, false);
+        add(o.sign, o.offset, -depth * 0.5f, { o.normal.x, o.normal.y, 0 }, false);
+    }
+    for (int i = 0; i < n; ++i) {
+        uint16_t f0 = wall + uint16_t(2 * i), b0 = f0 + 1;
+        uint16_t f1 = wall + uint16_t(2 * ((i + 1) % n)), b1 = f1 + 1;
+        md.indices.insert(md.indices.end(), { f0, b0, b1, f0, b1, f1 });
+    }
+    computePositions(md.positions, md.uvs);
+
+    auto q = tangentQuats(md.normals);
+    size_t vc = md.positions.size();
+    mMesh.vb = VertexBuffer::Builder()
+                   .vertexCount(uint32_t(vc))
+                   .bufferCount(3)
+                   .attribute(VertexAttribute::POSITION, 0, VertexBuffer::AttributeType::FLOAT3)
+                   .attribute(VertexAttribute::TANGENTS, 1, VertexBuffer::AttributeType::SHORT4)
+                   .normalized(VertexAttribute::TANGENTS)
+                   .attribute(VertexAttribute::UV0, 2, VertexBuffer::AttributeType::FLOAT2)
+                   .build(engine);
+    mMesh.vb->setBufferAt(engine, 0, copyBuffer(md.positions.data(), vc));
+    mMesh.vb->setBufferAt(engine, 1, copyBuffer(q.data(), vc));
+    mMesh.vb->setBufferAt(engine, 2, copyBuffer(md.uvs.data(), vc));
+    mMesh.ib = IndexBuffer::Builder().indexCount(uint32_t(md.indices.size()))
+                   .bufferType(IndexBuffer::IndexType::USHORT).build(engine);
+    mMesh.ib->setBuffer(engine, copyBuffer(md.indices.data(), md.indices.size()));
+    mMesh.indexCount = uint32_t(md.indices.size());
+    mMesh.aabb = Box().set(float3{ -half.x, -half.y, -depth * 0.5f }, float3{ half.x, half.y, depth * 0.5f });
+}
+
+void ExtrudedRoundedRect::computePositions(std::vector<float3>& pos, std::vector<float2>& uv) const {
+    float2 inner = max(mHalf - float2(mRadius), float2(0.0f));
+    pos.resize(mSign.size());
+    uv.resize(mSign.size());
+    for (size_t i = 0; i < mSign.size(); ++i) {
+        float2 p = mSign[i] * inner + mOffset[i];
+        pos[i] = { p.x, p.y, mZ[i] };
+        uv[i] = mFront[i] ? float2{ p.x / (2.0f * mHalf.x) + 0.5f, p.y / (2.0f * mHalf.y) + 0.5f } : float2(-1.0f);
+    }
+}
+
+void ExtrudedRoundedRect::resize(Engine& engine, float2 half) {
+    if (std::abs(half.x - mHalf.x) < 1e-5f && std::abs(half.y - mHalf.y) < 1e-5f) return;
+    mHalf = half;
+    std::vector<float3> pos;
+    std::vector<float2> uv;
+    computePositions(pos, uv);
+    mMesh.vb->setBufferAt(engine, 0, copyBuffer(pos.data(), pos.size()));
+    mMesh.vb->setBufferAt(engine, 2, copyBuffer(uv.data(), uv.size()));
+    mMesh.aabb = Box().set(float3{ -half.x, -half.y, -mDepth * 0.5f }, float3{ half.x, half.y, mDepth * 0.5f });
+}
+
+void ExtrudedRoundedRect::destroy(Engine& engine) {
+    if (mMesh.vb) engine.destroy(mMesh.vb);
+    if (mMesh.ib) engine.destroy(mMesh.ib);
+    mMesh = {};
+}
+
 // ---- Primitive generators -------------------------------------------------------------------
 
 MeshData makeQuad() {
@@ -234,69 +334,53 @@ MeshData makeTorus(float R, float r, int rings, int segs) {
     return m;
 }
 
-MeshData makeVertexRoundedCube(float R, float k, float bevel, int flatSegs, int bevelSegs) {
+MeshData makeVertexRoundedCube(float R, float k, int segs) {
+    // A unit cube whose 8 vertices are cut by a sphere of radius R (blended into the faces
+    // over k). The 12 edges stay sharp. Positions come from a continuous surface function and
+    // normals are its exact derivative, so the rounded caps are perfectly smooth (polished)
+    // and the flat faces keep exact face normals.
     MeshData m;
-    const float h = 0.5f, inner = h - bevel;
-    // sample coordinates along a face axis: bevel arc, uniform flat part, bevel arc
-    std::vector<float> coords;
-    for (int i = bevelSegs; i >= 1; --i) coords.push_back(-(inner + bevel * std::tan(float(i) / bevelSegs * kPi * 0.25f)));
-    for (int i = 0; i <= flatSegs; ++i) coords.push_back(-inner + 2.0f * inner * float(i) / flatSegs);
-    for (int i = 1; i <= bevelSegs; ++i) coords.push_back(inner + bevel * std::tan(float(i) / bevelSegs * kPi * 0.25f));
-    const int n = int(coords.size());
-
+    const float h = 0.5f;
     auto smin = [](float a, float b, float kk) {
         float t = std::clamp(0.5f + 0.5f * (b - a) / kk, 0.0f, 1.0f);
         return b + (a - b) * t - kk * t * (1.0f - t);
     };
+    auto surf = [&](float3 q) { float L = length(q); return q * (smin(L, R, k) / L); };
+    // denser sampling towards the face borders, where the caps curve
+    std::vector<float> coords;
+    for (int i = 0; i <= segs; ++i) coords.push_back(h * std::sin((float(i) / segs * 2.0f - 1.0f) * kPi * 0.5f));
+    const int n = int(coords.size());
+    const float e = 1e-3f;
     for (int axis = 0; axis < 3; ++axis) {
         for (float side : { 1.0f, -1.0f }) {
             int ua = (axis + 1) % 3, va = (axis + 2) % 3;
             uint16_t base = uint16_t(m.positions.size());
             for (int j = 0; j < n; ++j)
                 for (int i = 0; i < n; ++i) {
-                    float3 q{};
-                    q[axis] = side * h;
-                    q[ua] = coords[size_t(i)];
-                    q[va] = coords[size_t(j)];
-                    // small rounded-box bevel on every edge
-                    float3 c = clamp(q, float3(-inner), float3(inner));
-                    float3 p = q;
-                    if (bevel > 0.0f && length(q - c) > 1e-6f) p = c + normalize(q - c) * bevel;
-                    // the vertices get cut by a sphere, blended smoothly into the faces
-                    float L = length(p);
-                    p *= smin(L, R, k) / L;
-                    m.positions.push_back(p);
-                    m.uvs.push_back({ q[ua] + 0.5f, q[va] + 0.5f });
+                    float u = coords[size_t(i)], v = coords[size_t(j)];
+                    auto at = [&](float uu, float vv) {
+                        float3 q{};
+                        q[axis] = side * h;
+                        q[ua] = uu;
+                        q[va] = vv;
+                        return surf(q);
+                    };
+                    // one-sided differences at the borders so we never step off the face
+                    float u0 = std::max(u - e, -h), u1 = std::min(u + e, h);
+                    float v0 = std::max(v - e, -h), v1 = std::min(v + e, h);
+                    float3 du = at(u1, v) - at(u0, v), dv = at(u, v1) - at(u, v0);
+                    float3 nrm = normalize(cross(du, dv)) * side;
+                    m.positions.push_back(at(u, v));
+                    m.normals.push_back(nrm);
+                    m.uvs.push_back({ u + 0.5f, v + 0.5f });
                 }
             for (int j = 0; j < n - 1; ++j)
                 for (int i = 0; i < n - 1; ++i) {
-                    uint16_t a = base + j * n + i, b = a + 1, c = a + n, e = c + 1;
-                    if (side > 0) m.indices.insert(m.indices.end(), { a, b, e, a, e, c });
-                    else m.indices.insert(m.indices.end(), { a, e, b, a, c, e });
+                    uint16_t a = base + j * n + i, b = a + 1, c = a + n, d = c + 1;
+                    if (side > 0) m.indices.insert(m.indices.end(), { a, b, d, a, d, c });
+                    else m.indices.insert(m.indices.end(), { a, d, b, a, c, d });
                 }
         }
-    }
-    // Normals: flat parts keep exact per-face normals (crisp edges, no extrapolation sparkle
-    // under MSAA); the rounded vertex regions share welded, area-weighted normals across
-    // faces so the spherical caps shade smoothly.
-    auto key = [](float3 p) {
-        auto qz = [](float v) { return int64_t(std::lround(v * 100000.0f)); };
-        return (qz(p.x) * 73856093) ^ (qz(p.y) * 19349663) ^ (qz(p.z) * 83492791);
-    };
-    std::unordered_map<int64_t, float3> welded;
-    std::vector<float3> local(m.positions.size(), float3(0.0f));
-    for (size_t t = 0; t < m.indices.size(); t += 3) {
-        float3 a = m.positions[m.indices[t]], b = m.positions[m.indices[t + 1]], c = m.positions[m.indices[t + 2]];
-        float3 fn = cross(b - a, c - a);
-        for (int v = 0; v < 3; ++v) {
-            welded[key(m.positions[m.indices[t + v]])] += fn;
-            local[m.indices[t + v]] += fn;
-        }
-    }
-    m.normals.resize(m.positions.size());
-    for (size_t v = 0; v < m.positions.size(); ++v) {
-        bool rounded = length(m.positions[v]) > R - k - 1e-3f;
-        m.normals[v] = normalize(rounded ? welded[key(m.positions[v])] : local[v]);
     }
     return m;
 }
@@ -315,7 +399,7 @@ Gfx::Gfx(Engine& engine, Scene& scene, std::string const& resourceDir, Rasterize
     sphere = upload(makeSphere(32, 48));
     torus = upload(makeTorus(1.0f, 0.35f, 64, 32));
     cube.create(engine, float3(0.5f), float3(0.15f), 6, false);
-    glassCube = upload(makeVertexRoundedCube(0.79f, 0.05f, 0.0f, 44, 0));
+    glassCube = upload(makeVertexRoundedCube(0.8f, 0.1f, 44));
     pill.create(engine, float3(0.5f), float3(0.25f), 5, false);
 
     Bitmap w;

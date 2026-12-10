@@ -64,6 +64,26 @@ private:
     bool mFrontUVs = false;
 };
 
+// A rounded rectangle (macOS-style corners, seen from the front) extruded straight back:
+// flat front and back, vertical side walls, crisp 90° edges. Resizable without stretching
+// the corners. Front-face UVs cover the rectangle; side and back get uv = -1.
+class ExtrudedRoundedRect {
+public:
+    void create(filament::Engine& engine, float2 halfSize, float cornerRadius, float depth, int cornerSegments);
+    void resize(filament::Engine& engine, float2 halfSize);
+    void destroy(filament::Engine& engine);
+    Mesh const& mesh() const { return mMesh; }
+
+private:
+    void computePositions(std::vector<float3>& pos, std::vector<float2>& uv) const;
+    Mesh mMesh;
+    std::vector<float2> mSign, mOffset;   // corner sign, offset from corner centre
+    std::vector<float> mZ;
+    std::vector<uint8_t> mFront;
+    float2 mHalf{};
+    float mRadius = 0, mDepth = 0;
+};
+
 struct RenderOpts {
     bool castShadows = false;
     bool receiveShadows = false;
@@ -125,6 +145,6 @@ MeshData makeTorus(float major, float minor, int rings, int segments);
 // Unit cube whose 8 vertices are rounded off by a sphere of radius `cornerRadius` (measured
 // from the centre, 0.5..0.866) blended in over `blend`; the middle of each edge stays crisp,
 // softened only by a tiny `edgeBevel`.
-MeshData makeVertexRoundedCube(float cornerRadius, float blend, float edgeBevel, int flatSegments, int bevelSegments);
+MeshData makeVertexRoundedCube(float R, float k, int segs);
 
 } // namespace fd
