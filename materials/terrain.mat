@@ -7,7 +7,10 @@ material {
         { type : float3, name : lowColor },
         { type : float3, name : highColor },
         { type : float2, name : heightRange },
-        { type : float3, name : gridColor },
+        { type : float3, name : gridColor },      // far
+        { type : float3, name : gridNearColor },
+        { type : float,  name : gridGlow },       // emissive strength of the lines
+        { type : float,  name : sheen },
         { type : float,  name : gridCell },     // world units between lines
         { type : float3, name : nearColor },    // tint close to the viewer (bottom of screen)
         { type : float2, name : nearRange }     // z where the tint starts .. is full
@@ -36,11 +39,13 @@ fragment {
         float2 d = abs(fract(g - 0.5) - 0.5) / fw;
         float line = 1.0 - min(min(d.x, d.y), 1.0);
         line *= 1.0 - smoothstep(0.15, 0.45, max(fw.x, fw.y));
-        col = mix(col, materialParams.gridColor, line * 0.55);
+        float3 gridCol = mix(materialParams.gridColor, materialParams.gridNearColor, near);
+        col = mix(col, gridCol, line * 0.55);
         material.baseColor = float4(col, 1.0);
+        material.emissive = float4(gridCol * line * materialParams.gridGlow, 0.0);
         material.roughness = 0.7;
         material.reflectance = 0.3;
-        material.sheenColor = float3(0.18);
+        material.sheenColor = float3(materialParams.sheen);
         material.sheenRoughness = 0.5;
     }
 }

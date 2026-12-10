@@ -49,6 +49,8 @@ private:
     enum class Drag { None, Move, Resize };
 
     void setupView();
+    void applyFog();
+    void setTheme(Theme const& theme);   // live switch: regenerates lighting, recolours everything
     void resize();
     void setUiScale(float target);
     void updateWorkArea();

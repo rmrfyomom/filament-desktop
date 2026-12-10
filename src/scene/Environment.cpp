@@ -51,7 +51,41 @@ float3 skyRadiance(float3 d, Theme const& th, bool studio) {
     // warm haze on the horizon in front of the viewer
     float3 glowDir = normalize(float3{ -0.25f, 0.05f, -1.0f });
     float g = std::max(dot(d, glowDir), 0.0f);
-    col += float3{ 1.0f, 0.98f, 0.95f } * (std::pow(g, 10.0f) * 0.35f + std::pow(g, 60.0f) * 0.4f);
+    col += th.hazeColor * th.hazeStrength * (std::pow(g, 10.0f) * 0.35f + std::pow(g, 60.0f) * 0.4f);
+
+    if (th.retroSun) {
+        // Retrowave sunset: a big disc sitting on the horizon, yellow at the top fading to
+        // hot pink, with horizontal cuts across its lower half that get wider towards the
+        // bottom. The dunes hide its base.
+        float3 sd = normalize(float3{ 0.0f, 0.09f, -1.0f });
+        float3 right = normalize(cross(float3{ 0, 1, 0 }, sd));
+        float3 upv = cross(sd, right);
+        float c = dot(d, sd);
+        if (c > 0.0f) {
+            const float R = 0.17f;
+            float px = dot(d, right) / c / R, py = dot(d, upv) / c / R;
+            float r = std::sqrt(px * px + py * py);
+            // edges softened over ~2 texels of the sky texture so they stay smooth when magnified
+            const float aa = 0.05f;
+            float inside = 1.0f - smoothstep(1.0f - aa, 1.0f, r);
+            if (py < 0.2f) {
+                float f = (0.2f - py) * 6.0f;
+                float gap = 0.1f + 0.45f * (0.2f - py) / 1.2f;
+                float fr = f - std::floor(f);
+                inside *= smoothstep(gap - aa * 3.0f, gap + aa * 3.0f, fr) * (1.0f - smoothstep(1.0f - aa * 3.0f, 1.0f, fr));
+            }
+            float k = smoothstep(-1.0f, 0.9f, py);
+            float3 sc = th.sunBottom * (1.0f - k) + th.sunTop * k;
+            // soft halo
+            // soft halo, continuous under the disc's edge so there's no dark seam
+            float halo = std::exp(-std::max(r - 1.0f, 0.0f) * 3.0f);
+            col += th.sunBottom * halo * 0.35f * (1.0f - inside);
+            // in the reflection map the sun is toned down: mirrored in a glass cube at full
+            // strength it would flood the icon behind it
+            float glowK = studio ? 0.3f : 1.0f;
+            col = col * (1.0f - inside) + sc * th.sunGlow * glowK * inside;
+        }
+    }
 
     if (studio) {
         float S = th.softboxIntensity;
@@ -104,7 +138,7 @@ void Environment::create(Gfx& gfx, Theme const& th) {
     Texture* studioEq = makeEquirect(engine, th, true, 1024);
     // The skybox is drawn at the IndirectLight's intensity (Filament ignores Skybox::intensity
     // once an IBL is set), so the backdrop gets its own, brighter copy of the sky.
-    Texture* skyEq = makeEquirect(engine, th, false, 512, 2.0f);
+    Texture* skyEq = makeEquirect(engine, th, false, 3072, 2.0f);
     Texture* irrEq = makeEquirect(engine, th, false, 256);
     {
         IBLPrefilterContext ctx(engine);
@@ -114,7 +148,16 @@ void Environment::create(Gfx& gfx, Theme const& th) {
 
         Texture* studioCube = toCube(studioEq);
         mReflections = specular(studioCube);
-        mSkyCube = toCube(skyEq);
+        // The backdrop gets a high-resolution cubemap so details (the retro sun) stay crisp.
+        mSkyCube = Texture::Builder()
+                       .width(1024)
+                       .height(1024)
+                       .levels(1)
+                       .format(Texture::InternalFormat::RGBA16F)
+                       .sampler(Texture::Sampler::SAMPLER_CUBEMAP)
+                       .usage(Texture::Usage::SAMPLEABLE | Texture::Usage::COLOR_ATTACHMENT)
+                       .build(engine);
+        toCube(skyEq, mSkyCube);
         // Diffuse light comes from the open sky only; the studio panels would flatten everything.
         Texture* irrCube = toCube(irrEq);
         mIrradiance = irradiance(IBLPrefilterContext::IrradianceFilter::Options{}, irrCube);

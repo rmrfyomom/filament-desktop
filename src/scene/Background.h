@@ -17,12 +17,15 @@ constexpr float kDepthScale = 3.5f;
 class Background {
 public:
     void create(Gfx& gfx, Theme const& theme);
+    void setTheme(Theme const& theme);
     void update(Gfx& gfx, float t, float dt, float2 pointer /* -1..1 */, Screen const& screen);
     void destroy(Gfx& gfx);
 
 private:
     struct Shape {
         Entity entity;
+        filament::MaterialInstance* mi = nullptr;
+        int color = 0;      // index into Theme::shapeColors
         enum Kind { Sphere, Torus, Cube, Pill } kind;
         float3 base;      // root-local position
         float3 scale;
@@ -31,6 +34,7 @@ private:
     };
     Entity mRoot;
     Mesh mTerrain;
+    filament::MaterialInstance* mTerrainMi = nullptr;
     std::vector<Shape> mShapes;
     float2 mParallax{ 0.0f };
 };

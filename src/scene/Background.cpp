@@ -50,13 +50,9 @@ void Background::create(Gfx& gfx, Theme const& th) {
     mRoot = gfx.createGroup();
 
     mTerrain = gfx.upload(makeTerrain(180, 100, -90.0f, 90.0f, -140.0f, 12.0f));
-    auto* tmi = gfx.instance(Mat::Terrain);
-    tmi->setParameter("lowColor", th.duneLow);
-    tmi->setParameter("highColor", th.duneHigh);
+    auto* tmi = mTerrainMi = gfx.instance(Mat::Terrain);
     tmi->setParameter("heightRange", float2{ -2.0f, 9.0f });
-    tmi->setParameter("gridColor", th.gridColor);
     tmi->setParameter("gridCell", 3.0f);
-    tmi->setParameter("nearColor", th.groundNear);
     tmi->setParameter("nearRange", float2{ -45.0f, 6.0f });
     gfx.createRenderable(mTerrain, tmi, { .castShadows = true, .receiveShadows = true }, mRoot);
 
@@ -82,9 +78,6 @@ void Background::create(Gfx& gfx, Theme const& th) {
     for (auto const& s : specs) {
         auto rnd = [&]() { seed = std::fmod(seed * 9301.0f + 49297.0f, 233280.0f); return seed / 233280.0f; };
         auto* mi = gfx.instance(Mat::LitColor);
-        float4 c = th.shapeColors[s.color];
-        mi->setParameter("baseColor", c.xyz);
-        mi->setParameter("roughness", c.w);
         mi->setParameter("metallic", s.metallic);
         mi->setParameter("clearCoat", s.clearCoat);
         mi->setParameter("emissive", float3(0.0f));
@@ -99,6 +92,8 @@ void Background::create(Gfx& gfx, Theme const& th) {
         Shape shape;
         shape.entity = gfx.createRenderable(*mesh, mi, { .castShadows = true, .receiveShadows = true }, mRoot);
         shape.kind = s.kind;
+        shape.mi = mi;
+        shape.color = s.color;
         shape.base = s.pos;
         shape.scale = scale;
         shape.spinAxis = normalize(float3{ rnd() - 0.5f, 1.0f, rnd() - 0.5f });
@@ -107,6 +102,22 @@ void Background::create(Gfx& gfx, Theme const& th) {
         shape.bobFreq = 0.25f + rnd() * 0.25f;
         shape.phase = rnd() * 6.28f;
         mShapes.push_back(shape);
+    }
+    setTheme(th);
+}
+
+void Background::setTheme(Theme const& th) {
+    mTerrainMi->setParameter("lowColor", th.duneLow);
+    mTerrainMi->setParameter("highColor", th.duneHigh);
+    mTerrainMi->setParameter("gridColor", th.gridColor);
+    mTerrainMi->setParameter("gridNearColor", th.gridNearColor);
+    mTerrainMi->setParameter("gridGlow", th.gridGlow);
+    mTerrainMi->setParameter("sheen", th.groundSheen);
+    mTerrainMi->setParameter("nearColor", th.groundNear);
+    for (auto& s : mShapes) {
+        float4 c = th.shapeColors[s.color];
+        s.mi->setParameter("baseColor", c.xyz);
+        s.mi->setParameter("roughness", c.w);
     }
 }
 

@@ -61,4 +61,8 @@ target_link_libraries(FilamentDesktop PRIVATE
 # Compiled materials go into the bundle's Resources folder.
 add_custom_command(TARGET FilamentDesktop POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_BUNDLE_CONTENT_DIR:FilamentDesktop>/Resources/materials
-    COMMAND ${CMAKE_COMMAND} -E copy ${MATERIAL_OUTPUTS} $<TARGET_BUNDLE_CONTENT_DIR:FilamentDesktop>/Resources/materials/)
+    COMMAND ${CMAKE_COMMAND} -E copy ${MATERIAL_OUTPUTS} $<TARGET_BUNDLE_CONTENT_DIR:FilamentDesktop>/Resources/materials/
+    # dock icons fetched by scripts/fetch-icons.sh, when present
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/assets/icons
+            -DDST=$<TARGET_BUNDLE_CONTENT_DIR:FilamentDesktop>/Resources/icons
+            -P ${CMAKE_SOURCE_DIR}/cmake/copy-icons.cmake)

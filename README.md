@@ -4,8 +4,9 @@ A 3D desktop shell / window-manager prototype rendered with [Filament](https://g
 It is meant to become a Wayland compositor; for now it runs as a macOS app with mock windows.
 
 - **Background:** dunes with thin grid lines, white towards the horizon and sky-blue close to the dock, under a procedural sky that runs from white at the horizon to cyan day-blue overhead. Glossy pastel shapes drift above them. The sun casts soft (PCSS) shadows and the scene has a gentle mouse parallax.
-- **Top bar:** flat, just its elements floating over the wallpaper: desktop numbers with a white pill on the selected one, the focused app's name and menus, and on the right search, battery, Wi-Fi, control centre and a live clock. A frosted slab behind them can be switched back on (`kShowSlab` in `TopBar.cpp`).
-- **Dock:** white "liquid glass" cubes hanging above the bottom edge, with no shelf (`kShowShelf` in `Dock.cpp` brings it back). The custom shader refracts what's behind it in screen space. On the active cube in the corner, each face (front, back and the side walls) is clear in the middle, and towards its borders the content stretches and rolls like the rim of a liquid-glass panel. Each cube is the app-icon squircle extruded straight back, like the windows: rounded only in its outline, with crisp edges. A mirror clear coat and a rim light slide over the glass as the cubes turn and lean towards the pointer. Each icon is a billboard inside its cube, so it always faces the camera. The icons are the real ones of installed apps (Finder, Chrome, Safari, Ghostty, Docker, Obsidian, Blender, Xcode, …), with generated art as a fallback. The dock magnifies under the pointer like macOS, shows tooltips, and marks running apps with dots.
+- **Dark mode:** the moon/sun switch in the top bar flips to a retrowave night, live: pure black, a striped sunset on the horizon, a neon grid (purple up close, hot pink towards the sun) and purple / hot pink / yellow / orange shapes. Windows go black, text white, the accent hot pink. Open windows, the dock and the corner cube keep their state.
+- **Top bar:** flat, just its elements floating over the wallpaper: desktop numbers with a pill on the selected one (it eases between desktops with easeOutExpo), the focused app's name and menus, and on the right the theme switch, search, battery, Wi-Fi, control centre and a live clock. A frosted slab behind them can be switched back on (`kShowSlab` in `TopBar.cpp`).
+- **Dock:** white "liquid glass" cubes hanging above the bottom edge, with no shelf (`kShowShelf` in `Dock.cpp` brings it back). The custom shader refracts what's behind it in screen space. On the active cube in the corner, each face (front, back and the side walls) is clear in the middle, and towards its borders the content stretches and rolls like the rim of a liquid-glass panel. Each cube is the app-icon squircle extruded straight back, like the windows: rounded only in its outline, with crisp edges. A mirror clear coat and a rim light slide over the glass as the cubes turn and lean towards the pointer. Each icon is a billboard inside its cube, so it always faces the camera. The apps are Linux ones (Files, Chrome, Firefox, Ghostty, VS Code, Docker, Obsidian, Blender, Spotify, Discord, Telegram, Settings, Trash). Their icons come from the Papirus icon theme, as a Linux desktop would show them: each app's own logo, no squircle tile, since the cube already gives it one. Without the icons, the dock falls back to generated art. The dock magnifies under the pointer like macOS, shows tooltips, and marks running apps with dots.
 - **Focused app:** its cube jumps out of the dock to the bottom-left corner, grows and keeps spinning there; the liquid edge stretch is only on this cube. When focus moves on, it flies back.
 - **Windows:** 3D slabs with a title bar and flat traffic lights, floating without a drop shadow (`kWindowShadow` in `WindowLayer.cpp`). They grow out of their app's cube when opened, shrink back into it when closed or minimized, tilt while you drag them, and resize live without stretching their rounded corners.
 
@@ -15,12 +16,13 @@ Requires Xcode command line tools, CMake, Ninja and SDL3 (`brew install cmake ni
 
 ```sh
 ./scripts/fetch-filament.sh            # once: prebuilt Filament v1.81.2 -> third_party/filament
+./scripts/fetch-icons.sh               # once: dock icons (Papirus theme, GPL-3.0) -> assets/icons
 cmake -S . -B build -G Ninja
 cmake --build build
 open build/FilamentDesktop.app         # or run build/FilamentDesktop.app/Contents/MacOS/FilamentDesktop
 ```
 
-Materials in `materials/*.mat` are compiled by `matc` during the build and copied into the bundle.
+Materials in `materials/*.mat` are compiled by `matc` during the build and copied into the bundle, along with the icons in `assets/icons` (not committed; fetched by the script).
 
 ## Using it
 
@@ -37,9 +39,10 @@ Materials in `materials/*.mat` are compiled by `matc` during the build and copie
 | Move window to next/prev desktop | Ctrl+Shift+← / → |
 | Unfocus everything | Click the empty desktop |
 | UI scale (like display scaling) | ⌘+ / ⌘− / ⌘0 |
+| Light / dark mode | The moon / sun switch in the top bar |
 | Quit | ⌘Q |
 
-Dev flags: `--autoplay` runs a scripted demo through the real input handlers (open apps, drag, minimize, switch desktops, close, resize, maximize). `--screenshot out.png --at 2,5.5 --quit` writes PNGs of the output at those times. `--size 1280x800` sets the window size. `FD_PERF=1` prints the frame rate.
+Dev flags: `--autoplay` runs a scripted demo through the real input handlers (open apps, drag, minimize, switch desktops, close, resize, maximize). `--screenshot out.png --at 2,5.5 --quit` writes PNGs of the output at those times. `--size 1280x800` sets the window size. `FD_PERF=1` prints the frame rate. `FD_DARK=1` starts in dark mode.
 
 ## Architecture
 
@@ -60,7 +63,8 @@ materials/     Filament materials: glass_cube, frosted, window, sprite, shadow, 
 - **Windows.** A macOS rounded rectangle extruded straight back (`ExtrudedRoundedRect`): flat front and back, side walls at right angles, crisp edges.
 - **Layers.** The landscape is scaled about the camera (`kDepthScale`). The picture is unchanged, but every part of it sits far behind the UI, so the dock and windows can never intersect it.
 - **Anti-aliasing.** MSAA and FXAA are off. Displays under 1.5× density get 1.5× supersampling instead. The glass uses specular anti-aliasing and fades its clear coat at grazing angles, so thin silhouettes don't sparkle.
-- **Theme.** Every colour and light level lives in `scene/Theme.h`. `Theme::dark()` exists as a stub; a dark mode means filling in its values and regenerating the environment.
+- **Theme.** Every colour and light level lives in `scene/Theme.h` (`Theme::light()`, `Theme::dark()`). Switching calls `Shell::setTheme`: the environment (sky, reflections, sun) is regenerated, and every other component recolours itself through its `setTheme()`, without rebuilding anything. The retro sun is baked into a 3072 px sky with its own 1024 px cubemap so its stripes stay crisp.
+- **Glass and the sun.** The glass cubes are on their own light channel: they take the environment's reflections but not the directional sun, whose highlight on a perfectly smooth face would bloom into a white blob.
 
 ### Plugging in Wayland
 

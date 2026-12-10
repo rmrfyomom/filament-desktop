@@ -26,10 +26,12 @@ public:
     };
     struct Hit {
         enum Kind { None, Bar, Workspace, Menu, Status } kind = None;
+        static constexpr int kThemeToggle = 5;   // Status index of the light/dark switch
         int index = -1;
     };
 
     void create(Gfx& gfx, Theme const& theme, Screen const& screen);
+    void setTheme(Theme const& theme);
     void update(Gfx& gfx, float t, float dt, Screen const& screen, State const& state);
     void destroy(Gfx& gfx);
 
@@ -38,6 +40,7 @@ public:
     Hit hitTest(float x, float y) const;
     float bottom() const;               // lowest point of the bar (top of the work area)
     float2 workspaceCenter(int i) const { return { mPills[size_t(i)].x, 22.0f }; }
+    float2 statusCenter(int i) const { return { mStatus[size_t(i)].x, 22.0f }; }
 
 private:
     struct Item {                        // something laid out horizontally in the bar
@@ -51,8 +54,7 @@ private:
         Entity entity;
         filament::MaterialInstance* mi = nullptr;
         Label number;
-        Spring width{ 26.0f, 300.0f, 26.0f };
-        Spring active{ 0.0f, 200.0f, 24.0f };
+        Tween active{ 0.0f, 0.75f };   // 0..1 selected; drives width and the pill (easeOutExpo)
         Spring press{ 0.0f, 400.0f, 18.0f };
         float x = 0;
     };

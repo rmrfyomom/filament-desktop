@@ -29,6 +29,7 @@ public:
     };
 
     void create(Gfx& gfx, Theme const& theme, std::vector<AppInfo> const& apps, Screen const& screen);
+    void setTheme(Theme const& theme);
     void update(Gfx& gfx, float t, float dt, Screen const& screen, State const& state);
     void destroy(Gfx& gfx);
 
@@ -81,6 +82,7 @@ private:
     Spring mTooltipAlpha{ 0.0f, 200.0f, 26.0f };
     Spring mShelfWidth{ 0.0f, 300.0f, 32.0f };
     int mTooltipItem = -1;
+    bool mTooltipStale = false;
     Theme mTheme;
     Screen mScreen;
     float mPointerX = 0, mPointerY = 0;

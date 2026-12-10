@@ -29,29 +29,28 @@ namespace fd {
 constexpr float kExposure = 1.15f;
 
 std::vector<AppInfo> mockApps() {
+    // Linux apps, with the icons a Linux desktop shows (Papirus theme, see
+    // scripts/fetch-icons.sh). Paths are relative to the resource folder; missing icons fall
+    // back to generated art from the symbol and colours.
     return {
-        { "finder", "Finder", "folder.fill", 0x79c2ff, 0x2f74f0, IconShape::RoundedSquare, 820, 520,
-          "/System/Library/CoreServices/Finder.app" },
+        // id, name, fallback symbol + colours + shape, default window size, icon
+        { "files", "Files", "folder.fill", 0x79c2ff, 0x2f74f0, IconShape::RoundedSquare, 820, 520, "icons/files.svg" },
         { "chrome", "Google Chrome", "globe.americas.fill", 0x6ee7d8, 0x1f9e8f, IconShape::Circle, 1000, 620,
-          "/Applications/Google Chrome.app" },
-        { "safari", "Safari", "safari", 0x8fd0ff, 0x3b7bf6, IconShape::Circle, 980, 600, "/Applications/Safari.app" },
-        { "ghostty", "Ghostty", "terminal.fill", 0x5b6474, 0x1c2030, IconShape::Squircle, 720, 460,
-          "/Applications/Ghostty.app" },
-        { "docker", "Docker", "shippingbox.fill", 0x8fd0ff, 0x1d63ed, IconShape::RoundedSquare, 900, 560,
-          "/Applications/Docker.app" },
-        { "obsidian", "Obsidian", "diamond.fill", 0xb79cff, 0x6c3fd1, IconShape::Hexagon, 880, 580,
-          "/Applications/Obsidian.app" },
+          "icons/chrome.svg" },
+        { "firefox", "Firefox", "flame.fill", 0xffb36b, 0xe8590c, IconShape::Circle, 1000, 620, "icons/firefox.svg" },
+        { "ghostty", "Ghostty", "terminal.fill", 0x5b6474, 0x1c2030, IconShape::Squircle, 720, 460, "icons/ghostty.svg" },
+        { "vscode", "Visual Studio Code", "chevron.left.forwardslash.chevron.right", 0x8fd0ff, 0x1d63ed,
+          IconShape::RoundedSquare, 1000, 640, "icons/vscode.svg" },
+        { "docker", "Docker", "shippingbox.fill", 0x8fd0ff, 0x1d63ed, IconShape::Circle, 900, 560, "icons/docker.svg" },
+        { "obsidian", "Obsidian", "diamond.fill", 0xb79cff, 0x6c3fd1, IconShape::Hexagon, 880, 580, "icons/obsidian.svg" },
         { "blender", "Blender", "circle.circle.fill", 0xffb36b, 0xe87d0d, IconShape::Circle, 1000, 620,
-          "/Applications/Blender.app" },
-        { "xcode", "Xcode", "hammer.fill", 0x8fd0ff, 0x1d63ed, IconShape::RoundedSquare, 1000, 620,
-          "/Applications/Xcode.app" },
-        { "music", "Music", "music.note", 0xff8fab, 0xf0386b, IconShape::Circle, 760, 480,
-          "/System/Applications/Music.app" },
-        { "messages", "Messages", "message.fill", 0x8af5a8, 0x1fb954, IconShape::Circle, 680, 520,
-          "/System/Applications/Messages.app" },
-        { "settings", "System Settings", "gearshape.fill", 0xc3c7d2, 0x6b7184, IconShape::Bare, 700, 500,
-          "/System/Applications/System Settings.app" },
-        { "trash", "Trash", "trash.fill", 0xdfe3ea, 0x9aa1b1, IconShape::Bare, 640, 420, "@trash" },
+          "icons/blender.svg" },
+        { "spotify", "Spotify", "music.note", 0x8af5a8, 0x1fb954, IconShape::Circle, 760, 480, "icons/spotify.svg" },
+        { "discord", "Discord", "message.fill", 0x9aa5ff, 0x5865f2, IconShape::Circle, 900, 600, "icons/discord.svg" },
+        { "telegram", "Telegram", "paperplane.fill", 0x8fd0ff, 0x2aa1da, IconShape::Circle, 760, 560,
+          "icons/telegram.svg" },
+        { "settings", "Settings", "gearshape.fill", 0xc3c7d2, 0x6b7184, IconShape::Bare, 700, 500, "icons/settings.svg" },
+        { "trash", "Trash", "trash.fill", 0xdfe3ea, 0x9aa1b1, IconShape::Bare, 640, 420, "icons/trash.svg" },
     };
 }
 
@@ -76,6 +75,7 @@ bool Shell::init(SDL_Window* window, void* nativeLayer, ShellOptions const& opti
     mRaster = createPlatformRasterizer();
     mGfx = std::make_unique<Gfx>(*mEngine, *mScene, resources, *mRaster);
 
+    if (getenv("FD_DARK")) mTheme = Theme::dark();   // start in the dark theme
     setupView();
     resize();
 
@@ -87,6 +87,9 @@ bool Shell::init(SDL_Window* window, void* nativeLayer, ShellOptions const& opti
     });
 
     mApps = mockApps();
+    for (auto& app : mApps)
+        if (!app.iconPath.empty() && app.iconPath[0] != '/' && app.iconPath[0] != '@')
+            app.iconPath = resources + "/" + app.iconPath;
     mEnv.create(*mGfx, mTheme);
     mScene->setIndirectLight(mEnv.indirectLight());
     mScene->setSkybox(mEnv.skybox());
@@ -102,6 +105,35 @@ bool Shell::init(SDL_Window* window, void* nativeLayer, ShellOptions const& opti
                                SDL_SYSTEM_CURSOR_MOVE, SDL_SYSTEM_CURSOR_DEFAULT };
     for (int i = 0; i < 8; ++i) mCursors[i] = SDL_CreateSystemCursor(ids[i]);
     return true;
+}
+
+void Shell::applyFog() {
+    View::FogOptions fog;
+    fog.enabled = true;
+    fog.distance = 45.0f * kDepthScale;
+    fog.density = 0.008f / kDepthScale;
+    fog.height = -6.0f * kDepthScale;
+    fog.heightFalloff = 0.06f / kDepthScale;
+    fog.maximumOpacity = mTheme.fogOpacity;
+    fog.color = { mTheme.fogColor.x, mTheme.fogColor.y, mTheme.fogColor.z };
+    mView->setFogOptions(fog);
+}
+
+void Shell::setTheme(Theme const& theme) {
+    mTheme = theme;
+    // Sky, reflections and the sun are baked from the theme: rebuild them.
+    mScene->setSkybox(nullptr);
+    mScene->setIndirectLight(nullptr);
+    mEnv.destroy(*mGfx);
+    mEnv.create(*mGfx, mTheme);
+    mScene->setIndirectLight(mEnv.indirectLight());
+    mScene->setSkybox(mEnv.skybox());
+    // Everything else just takes new colours; windows, the dock and their animations stay put.
+    mBackground.setTheme(mTheme);
+    mDock.setTheme(mTheme);
+    mTopBar.setTheme(mTheme);
+    mWindows.setTheme(mTheme);
+    applyFog();
 }
 
 void Shell::setupView() {
@@ -129,15 +161,7 @@ void Shell::setupView() {
     bloom.quality = View::QualityLevel::HIGH;
     v.setBloomOptions(bloom);
 
-    View::FogOptions fog;
-    fog.enabled = true;
-    fog.distance = 45.0f * kDepthScale;
-    fog.density = 0.008f / kDepthScale;
-    fog.height = -6.0f * kDepthScale;
-    fog.heightFalloff = 0.06f / kDepthScale;
-    fog.maximumOpacity = 0.55f;
-    fog.color = { mTheme.fogColor.x, mTheme.fogColor.y, mTheme.fogColor.z };
-    v.setFogOptions(fog);
+    applyFog();
 
     v.setShadowType(View::ShadowType::PCSS);
     View::SoftShadowOptions soft;
@@ -273,6 +297,8 @@ void Shell::onPointerDown(float x, float y, int clicks) {
     if (th.kind != TopBar::Hit::None) {
         mTopBar.press(th);
         if (th.kind == TopBar::Hit::Workspace) mWm.switchWorkspace(th.index);
+        if (th.kind == TopBar::Hit::Status && th.index == TopBar::Hit::kThemeToggle)
+            setTheme(mTheme.kind == Theme::Kind::Dark ? Theme::light() : Theme::dark());
         return;
     }
     // 2. dock + corner cube
@@ -438,12 +464,12 @@ void Shell::buildAutoplay() {
         return { r.x + r.w * 0.5f, r.y + 14.0f };
     };
     auto& a = mAutoplay;
-    a.push_back({ 0.8, [=] { clickApp("finder"); } });
-    a.push_back({ 1.6, [=] { clickApp("music"); } });
+    a.push_back({ 0.8, [=] { clickApp("files"); } });
+    a.push_back({ 1.6, [=] { clickApp("spotify"); } });
     a.push_back({ 2.4, [=] { clickApp("ghostty"); } });
     // drag the Music window by its title bar
     a.push_back({ 3.4, [=, this] {
-        float2 p = titleOf("music");
+        float2 p = titleOf("spotify");
         onPointerMove(p.x, p.y);
         onPointerDown(p.x, p.y, 1);
         mGrabStartX = p.x;
@@ -487,6 +513,11 @@ void Shell::buildAutoplay() {
             onPointerMove(mGrabStartX - 220.0f * u, mGrabStartY - 120.0f * u);
         } });
     a.push_back({ 11.8, [=, this] { onPointerUp(); } });
+    // flip to the other theme with the top bar's switch
+    a.push_back({ 15.0, [=, this] {
+        float2 p = mTopBar.statusCenter(TopBar::Hit::kThemeToggle);
+        clickAt(p.x, p.y);
+    } });
     // ⌘+ twice: zoom the whole desktop to 120%
     a.push_back({ 13.4, [=, this] {
         SDL_KeyboardEvent k{};

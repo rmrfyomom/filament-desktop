@@ -29,6 +29,15 @@ const char* kButtonGlyphs[3] = { "xmark", "minus", "plus" };
 
 } // namespace
 
+void WindowLayer::setTheme(Theme const& theme) {
+    mTheme = theme;
+    for (auto& [id, v] : mViews) {
+        v.miSlab->setParameter("bodyColor", theme.windowBody);
+        v.miSlab->setParameter("titleColor", theme.windowTitle);
+        v.miSlab->setParameter("edgeColor", theme.windowEdge);
+    }
+}
+
 void WindowLayer::create(Gfx& gfx, Theme const& theme, ClientBackend* backend) {
     mTheme = theme;
     mBackend = backend;

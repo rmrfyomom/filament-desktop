@@ -274,17 +274,25 @@ public:
     Bitmap installedIcon(std::string const& path, int px) {
         if (path.empty()) return {};
         NSImage* img = nil;
+        bool bundle = true;
         if (path == "@trash") {
             img = [NSImage imageNamed:NSImageNameTrashEmpty];
         } else {
             NSString* p = [NSString stringWithUTF8String:path.c_str()];
             if (![[NSFileManager defaultManager] fileExistsAtPath:p]) return {};
-            img = [[NSWorkspace sharedWorkspace] iconForFile:p];
+            NSString* ext = p.pathExtension.lowercaseString;
+            if ([ext isEqualToString:@"svg"] || [ext isEqualToString:@"png"]) {
+                img = [[NSImage alloc] initWithContentsOfFile:p];   // an icon-theme image
+                bundle = false;
+            } else {
+                img = [[NSWorkspace sharedWorkspace] iconForFile:p];  // an .app bundle's icon
+            }
         }
         if (!img) return {};
         Canvas cv(px, px);
-        // macOS icon art carries ~10% transparent margin; enlarge a little so it fills the cube
-        float grow = px * 0.06f;
+        // macOS bundle icons carry ~10% transparent margin; enlarge a little so they fill the
+        // cube. Theme icons are drawn edge to edge already.
+        float grow = bundle ? px * 0.06f : 0.0f;
         CGRect r = CGRectMake(-grow, -grow, px + 2 * grow, px + 2 * grow);
         cv.withAppKit([&] {
             [img drawInRect:NSRectFromCGRect(r) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver

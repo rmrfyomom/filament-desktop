@@ -39,9 +39,7 @@ void TopBar::create(Gfx& gfx, Theme const& theme, Screen const& screen) {
     float k = kUnitsPerPt;
 
     miBar = gfx.instance(Mat::Frosted);
-    miBar->setParameter("tint", theme.frostTint);
-    miBar->setParameter("frost", theme.frostRoughness);
-    miBar->setParameter("transmission", theme.frostTransmission);
+    setTheme(theme);
     miBar->setParameter("thickness", 0.04f);
     mBarBox.create(gfx.engine(), float3{ 7.0f, kBarH * k * 0.5f, kBarDepth * 0.5f },
                    float3{ kBarH * k * 0.5f - 1e-4f, kBarH * k * 0.5f - 1e-4f, kBarDepth * 0.5f - 1e-4f }, 7, false);
@@ -76,13 +74,22 @@ void TopBar::create(Gfx& gfx, Theme const& theme, Screen const& screen) {
         mMenus[i].index = int(i);
     }
     // status, right to left: clock, control centre, wifi, battery, search
-    mStatus.resize(5);
+    mStatus.resize(6);
     for (size_t i = 0; i < mStatus.size(); ++i) {
         mStatus[i].label.create(gfx);
         mStatus[i].kind = Hit::Status;
         mStatus[i].index = int(i);
     }
     mStatus[3].extra.create(gfx);
+}
+
+void TopBar::setTheme(Theme const& theme) {
+    mTheme = theme;
+    if (miBar) {
+        miBar->setParameter("tint", theme.frostTint);
+        miBar->setParameter("frost", theme.frostRoughness);
+        miBar->setParameter("transmission", theme.frostTransmission);
+    }
 }
 
 void TopBar::placeLabel(Gfx& gfx, Label& l, float cx, float cy, float z, Screen const& s) {
@@ -130,12 +137,10 @@ void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State con
         auto& p = mPills[size_t(i)];
         bool active = i == st.workspace;
         bool occupied = i < int(st.windowsPerWorkspace.size()) && st.windowsPerWorkspace[size_t(i)] > 0;
-        p.width.target = active ? 42.0f : 26.0f;
-        p.width.update(dt);
-        p.active.target = active ? 1.0f : 0.0f;
+        p.active.set(active ? 1.0f : 0.0f);
         p.active.update(dt);
         p.press.update(dt);
-        float w = p.width.value;
+        float w = lerp(26.0f, 42.0f, p.active.value);
         p.x = x + w * 0.5f;
         float a = clamp01(p.active.value);
         float z = kFrontZ + 0.012f;
@@ -183,6 +188,10 @@ void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State con
                 break;
             }
             case 4: s.label.setSymbol(gfx, "magnifyingglass", 13.0f, 500, ic, dpr); break;
+            case Hit::kThemeToggle:   // shows what you'd switch to
+                s.label.setSymbol(gfx, mTheme.kind == Theme::Kind::Dark ? "sun.max.fill" : "moon.fill", 13.0f, 500,
+                                  ic, dpr);
+                break;
         }
         float w = s.label.widthPt + (i == 3 ? s.extra.widthPt + 2.0f : 0.0f);
         s.w = w;
@@ -215,7 +224,7 @@ void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State con
     float ha = clamp01(mHiA.value);
     float hz = kFrontZ - 0.012f;
     flatRect(gfx, mHighlight, miHighlight, screen.toWorld(mHiX.value, cy, hz), std::max(mHiW.value, 24.0f), 22.0f,
-             k * screen.scaleAt(hz), float3(1.0f), ha * 0.55f);
+             k * screen.scaleAt(hz), mTheme.kind == Theme::Kind::Dark ? float3(0.25f) : float3(1.0f), ha * 0.55f);
 }
 
 void TopBar::press(Hit const& h) {
@@ -229,7 +238,7 @@ TopBar::Hit TopBar::hitTest(float x, float y) const {
     h.kind = Hit::Bar;
     for (size_t i = 0; i < mPills.size(); ++i) {
         auto const& p = mPills[i];
-        if (std::abs(x - p.x) <= p.width.value * 0.5f + 3.0f) return { Hit::Workspace, int(i) };
+        if (std::abs(x - p.x) <= lerp(26.0f, 42.0f, p.active.value) * 0.5f + 3.0f) return { Hit::Workspace, int(i) };
     }
     for (auto const& m : mMenus)
         if (std::abs(x - m.x) <= m.w * 0.5f + 7.0f) return { Hit::Menu, m.index };

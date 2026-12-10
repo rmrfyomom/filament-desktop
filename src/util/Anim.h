@@ -13,6 +13,7 @@ inline float smoothstep(float e0, float e1, float x) {
     float t = clamp01((x - e0) / (e1 - e0));
     return t * t * (3.0f - 2.0f * t);
 }
+inline float easeOutExpo(float t) { t = clamp01(t); return t >= 1.0f ? 1.0f : 1.0f - std::pow(2.0f, -10.0f * t); }
 inline float easeOutCubic(float t) { t = clamp01(t); float u = 1.0f - t; return 1.0f - u * u * u; }
 inline float easeInOutCubic(float t) {
     t = clamp01(t);
@@ -24,6 +25,25 @@ inline float easeOutBack(float t, float s = 1.6f) {
 }
 
 // Damped spring integrated with fixed sub-steps; stable for any frame time.
+// A timed transition with an easing curve. Retargeting mid-way starts the new transition
+// from wherever the value currently is, so it never jumps.
+struct Tween {
+    float value = 0, from = 0, to = 0;
+    float elapsed = 0, duration = 0.6f;
+    float (*ease)(float) = easeOutExpo;
+    Tween(float v = 0, float dur = 0.6f) : value(v), from(v), to(v), elapsed(dur), duration(dur) {}
+    void set(float target) {
+        if (target == to) return;
+        from = value;
+        to = target;
+        elapsed = 0;
+    }
+    void update(float dt) {
+        elapsed = std::min(elapsed + dt, duration);
+        value = from + (to - from) * ease(duration > 0 ? elapsed / duration : 1.0f);
+    }
+};
+
 struct Spring {
     float value = 0.0f;
     float target = 0.0f;

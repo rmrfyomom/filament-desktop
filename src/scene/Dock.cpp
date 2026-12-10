@@ -58,11 +58,9 @@ void Dock::create(Gfx& gfx, Theme const& theme, std::vector<AppInfo> const& apps
     // Opaque, pearly shelf: it has to be in the opaque pass so the refractive cubes standing
     // on it can see (and bend) it.
     miShelf = gfx.instance(Mat::LitColor);
-    miShelf->setParameter("baseColor", theme.shelfColor);
     miShelf->setParameter("roughness", 0.22f);
     miShelf->setParameter("metallic", 0.0f);
     miShelf->setParameter("clearCoat", 1.0f);
-    miShelf->setParameter("emissive", theme.shelfColor * 0.12f);
     mShelfBox.create(gfx.engine(), float3{ 4.0f, kShelfH * kUnitsPerPt * 0.5f, kShelfDepth * 0.5f },
                      float3{ 0.1f, 0.0999f, 0.0999f }, 6, false);
     mShelf = gfx.createRenderable(mShelfBox.mesh(), miShelf);
@@ -94,21 +92,22 @@ void Dock::create(Gfx& gfx, Theme const& theme, std::vector<AppInfo> const& apps
         it.sprite = gfx.createRenderable(gfx.quad, it.miSprite, { .culling = false }, it.root);
 
         it.miGlass = gfx.instance(Mat::GlassCube);
-        it.miGlass->setParameter("tint", theme.glassTint);
-        it.miGlass->setParameter("ior", theme.glassIor);
         it.miGlass->setParameter("thickness", 0.5f);
         it.miGlass->setParameter("highlight", 0.0f);
-        it.miGlass->setParameter("glowColor", theme.glassGlow);
-        it.miGlass->setParameter("rimColor", theme.glassRim);
         it.miGlass->setParameter("lightDir", normalize(float3{ -0.45f, 0.8f, 0.4f }));
         it.miGlass->setParameter("edgeBend", 0.0f);       // liquid stretch: only for the active
         it.miGlass->setParameter("rimThickness", 0.0f);   // app's cube in the corner (see update)
-        it.miGlass->setParameter("clarity", theme.glassClarity);
-        it.miGlass->setParameter("milk", theme.glassMilk);
         it.glass = gfx.createRenderable(gfx.glassCube, it.miGlass, {}, it.root);
+        // No direct sunlight on the glass: on a perfectly smooth face the sun's highlight is
+        // a near-infinite point that blooms into a white blob when a cube leans into it. The
+        // glass still reflects the whole environment (and its rim light) instead.
+        {
+            auto ri = gfx.rm().getInstance(it.glass);
+            gfx.rm().setLightChannel(ri, 0, false);
+            gfx.rm().setLightChannel(ri, 1, true);
+        }
 
         it.miDot = gfx.instance(Mat::LitColor);
-        it.miDot->setParameter("baseColor", theme.runningDot);
         it.miDot->setParameter("roughness", 0.2f);
         it.miDot->setParameter("metallic", 0.0f);
         it.miDot->setParameter("clearCoat", 1.0f);
@@ -116,6 +115,7 @@ void Dock::create(Gfx& gfx, Theme const& theme, std::vector<AppInfo> const& apps
         it.dot = gfx.createRenderable(gfx.sphere, it.miDot);
         mItems.push_back(it);
     }
+    setTheme(theme);
 
     mTooltip.create(gfx, {}, 7);
     mTooltip.setOpacity(0.0f);
@@ -187,6 +187,22 @@ float3 Dock::slotCenter(Item const& it) const {
 
 float3 Dock::cornerCenter() const {
     return { 26.0f + kCornerSize * 0.5f, mScreen.hPt - 30.0f - kCornerSize * 0.5f, kCornerZ };
+}
+
+void Dock::setTheme(Theme const& theme) {
+    mTheme = theme;
+    miShelf->setParameter("baseColor", theme.shelfColor);
+    miShelf->setParameter("emissive", theme.shelfColor * 0.12f);
+    for (auto& it : mItems) {
+        it.miGlass->setParameter("tint", theme.glassTint);
+        it.miGlass->setParameter("ior", theme.glassIor);
+        it.miGlass->setParameter("glowColor", theme.glassGlow);
+        it.miGlass->setParameter("rimColor", theme.glassRim);
+        it.miGlass->setParameter("clarity", theme.glassClarity);
+        it.miGlass->setParameter("milk", theme.glassMilk);
+        it.miDot->setParameter("baseColor", theme.runningDot);
+    }
+    mTooltipStale = true;   // re-render the tooltip in the new colours next time it shows
 }
 
 void Dock::update(Gfx& gfx, float t, float dt, Screen const& screen, State const& state) {
@@ -342,12 +358,13 @@ void Dock::update(Gfx& gfx, float t, float dt, Screen const& screen, State const
 
     // ---- tooltip
     if (mHover >= 0) {
-        if (mHover != mTooltipItem) {
+        if (mHover != mTooltipItem || mTooltipStale) {
+            mTooltipStale = false;
             TextStyle st;
             st.size = 13.0f;
             st.weight = 500;
             st.color = { mTheme.textPrimary.x, mTheme.textPrimary.y, mTheme.textPrimary.z, 1.0f };
-            st.background = { 1.0f, 1.0f, 1.0f, 0.82f };
+            st.background = { mTheme.tooltipBg.x, mTheme.tooltipBg.y, mTheme.tooltipBg.z, mTheme.tooltipBg.w };
             st.padX = 10.0f;
             st.padY = 4.0f;
             mTooltip.setText(gfx, mItems[size_t(mHover)].app.name, st, screen.dpr);

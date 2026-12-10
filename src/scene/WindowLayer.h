@@ -29,6 +29,7 @@ public:
     static constexpr float kTitleH = 32.0f;
 
     void create(Gfx& gfx, Theme const& theme, ClientBackend* backend);
+    void setTheme(Theme const& theme);
     void update(Gfx& gfx, float t, float dt, WindowManager const& wm, Screen const& screen, Dock const& dock);
     void destroy(Gfx& gfx);
 
