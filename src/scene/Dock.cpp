@@ -103,6 +103,8 @@ void Dock::create(Gfx& gfx, Theme const& theme, std::vector<AppInfo> const& apps
         it.miGlass->setParameter("lightDir", normalize(float3{ -0.45f, 0.8f, 0.4f }));
         it.miGlass->setParameter("edgeBend", 0.0f);       // liquid stretch: only for the active
         it.miGlass->setParameter("rimThickness", 0.0f);   // app's cube in the corner (see update)
+        it.miGlass->setParameter("clarity", theme.glassClarity);
+        it.miGlass->setParameter("milk", theme.glassMilk);
         it.glass = gfx.createRenderable(gfx.glassCube, it.miGlass, {}, it.root);
 
         it.miDot = gfx.instance(Mat::LitColor);

@@ -24,7 +24,9 @@ material {
         { type : float3, name : rimColor },
         { type : float3, name : lightDir },    // world-space direction *towards* the key light
         { type : float,  name : edgeBend },    // strength of the liquid stretch near face borders
-        { type : float,  name : rimThickness }  // extra lens thickness at the rim (x base)
+        { type : float,  name : rimThickness },  // extra lens thickness at the rim (x base)
+        { type : float,  name : clarity },       // transmission: 1 = clear, lower = whiter
+        { type : float,  name : milk }           // white glow of the glass body
     ],
     variables : [ objPos, axisX, axisY, axisZ ],
     requires : [ tangents ]
@@ -51,9 +53,15 @@ fragment {
         float2 aq = max(abs(q), float2(1e-4));
         float r = pow(pow(aq.x, n) + pow(aq.y, n), 1.0 / n); // 0 centre .. 1 outline
         float2 dir = normalize(sign(q) * pow(aq, float2(n - 1.0)));
-        float onCap = step(0.499, abs(variable_objPos.z));   // the sides get no extra bend
-        float band = smoothstep(0.4, 1.0, r);
-        float3 bendObj = float3(dir * band * band * materialParams.edgeBend * onCap, 0.0);
+        float onCap = step(0.499, abs(variable_objPos.z));
+        float capBand = smoothstep(0.4, 1.0, r);
+        // The side walls do the same towards their own borders, the rims where they meet the
+        // front and back, so the liquid roll wraps all the way round the cube.
+        float zr = abs(variable_objPos.z) * 2.0;             // 0 mid-wall .. 1 at the rim
+        float wallBand = smoothstep(0.4, 1.0, zr);
+        float band = mix(wallBand, capBand, onCap);
+        float3 bendDir = mix(float3(0.0, 0.0, sign(variable_objPos.z)), float3(dir, 0.0), onCap);
+        float3 bendObj = bendDir * band * band * materialParams.edgeBend;
         float3 bendWorld = variable_axisX.xyz * bendObj.x + variable_axisY.xyz * bendObj.y
                          + variable_axisZ.xyz * bendObj.z;
         mat3 tbn = getWorldTangentFrame();
@@ -66,18 +74,18 @@ fragment {
         float NoV = max(saturate(dot(N, V)), 0.12);
         float fres = pow(1.0 - NoV, 3.0);
 
-        // Clear white glass, the same everywhere: no frosting towards the edges.
+        // White glass: still see-through, but with an even milky-white body, the same over
+        // the whole cube (no extra frosting towards the edges).
         material.baseColor = float4(materialParams.tint, 1.0);
         material.roughness = 0.0;
         material.metallic = 0.0;
         material.reflectance = 0.6;
-        material.transmission = 0.95;
-        // The sides pass light straight through (no bend), so a turned cube doesn't show a
-        // ghost copy of the icon in its side wall; the lens lives on the front and back.
-        material.ior = mix(1.0, materialParams.ior, onCap);
-        // thin in the middle (the icon stays put, no ghosting when the cube turns), thick
-        // towards the rim like a liquid-glass lens: that's where the stretch gets its pull
-        material.thickness = materialParams.thickness * (1.0 + materialParams.rimThickness * band * band * onCap);
+        material.transmission = materialParams.clarity;
+        material.ior = materialParams.ior;
+        // thin in the middle of every face (the icon stays put, no ghosting when the cube
+        // turns), thick towards the rims like a liquid-glass lens: that's where the stretch
+        // gets its pull
+        material.thickness = materialParams.thickness * (1.0 + materialParams.rimThickness * band * band);
         material.absorption = float3(0.0);
         // grazing sides are only a pixel or two wide; full mirror reflections there sparkle
         material.clearCoat = smoothstep(0.08, 0.45, dot(N, V));
@@ -88,7 +96,9 @@ fragment {
         float facing = saturate(dot(N, L) * 0.5 + 0.5);
         float rim = fres * fres * (0.15 + 1.2 * pow(facing, 4.0));
         float3 split = mix(float3(0.55, 0.75, 1.0), float3(1.0, 0.8, 0.7), facing);
-        float3 glow = materialParams.glowColor * materialParams.highlight * (0.1 + fres);
-        material.emissive = float4(materialParams.rimColor * split * rim + glow, 0.0);
+        // hover / active glow lights up the rim, never the face (it would wash out the icon)
+        float3 glow = materialParams.glowColor * materialParams.highlight * fres * 0.8;
+        float3 milk = materialParams.tint * materialParams.milk;
+        material.emissive = float4(materialParams.rimColor * split * rim + glow + milk, 0.0);
     }
 }

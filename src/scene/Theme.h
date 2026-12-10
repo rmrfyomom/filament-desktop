@@ -39,6 +39,7 @@ struct Theme {
     float4 textSecondary;
     float3 accent;                 // selection / active state colour (white in the light theme)
     float3 gridColor;              // cell lines on the ground
+    float3 groundNear;             // ground colour close to the viewer
     float3 pillColor, pillActiveColor;
     float4 pillActiveText;
 
@@ -52,6 +53,7 @@ struct Theme {
     float glassIor;
     float3 glassRim;
     float3 glassGlow;
+    float glassClarity, glassMilk;   // white glass: transmission and body glow
     float3 shelfColor;
     float3 runningDot;
 
@@ -86,6 +88,7 @@ inline Theme Theme::light() {
     t.duneLow = hex(0xf6f9fc);
     t.duneHigh = hex(0xffffff);
     t.gridColor = hex(0x8fcff5);
+    t.groundNear = hex(0x5eb4ee);
     t.shapeColors[0] = { hex(0xff9eb5), 0.25f };   // rose
     t.shapeColors[1] = { hex(0x9fd8ff), 0.15f };   // sky
     t.shapeColors[2] = { hex(0xb9a6ff), 0.3f };    // lilac
@@ -114,6 +117,8 @@ inline Theme Theme::light() {
     t.glassRim = float3(1.1f);
     t.shelfColor = hex(0xf3f0fa);
     t.glassGlow = t.accent;
+    t.glassClarity = 0.95f;
+    t.glassMilk = 0.0f;
     t.runningDot = hex(0x2b2b38);
     return t;
 }
