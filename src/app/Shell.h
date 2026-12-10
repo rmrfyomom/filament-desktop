@@ -50,6 +50,7 @@ private:
 
     void setupView();
     void resize();
+    void setUiScale(float target);
     void updateWorkArea();
     void onPointerMove(float x, float y);
     void onPointerDown(float x, float y, int clicks);
@@ -88,6 +89,10 @@ private:
     Dock mDock;
     TopBar mTopBar;
     WindowLayer mWindows;
+
+    // UI scale (⌘+ / ⌘- / ⌘0): the desktop is laid out in points / scale
+    Spring mUiScale{ 1.0f, 180.0f, 26.0f };
+    int mPixelW = 0, mPixelH = 0;
 
     // input state
     float mPointerX = -1, mPointerY = -1;

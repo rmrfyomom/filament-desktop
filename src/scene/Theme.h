@@ -46,8 +46,10 @@ struct Theme {
 
     // Glass cubes
     float3 glassTint;
-    float glassFaceAlpha, glassEdgeAlpha;
+    float glassIor;
+    float3 glassRim;
     float3 glassGlow;
+    float3 shelfColor;
     float3 runningDot;
 
     static Theme light();
@@ -100,9 +102,10 @@ inline Theme Theme::light() {
     t.shadowColor = hex(0x2a2140);
     t.shadowOpacity = 0.42f;
 
-    t.glassTint = hex(0xeaf4ff);
-    t.glassFaceAlpha = 0.05f;
-    t.glassEdgeAlpha = 0.8f;
+    t.glassTint = hex(0xfbfaff);
+    t.glassIor = 1.33f;
+    t.glassRim = float3(1.1f);
+    t.shelfColor = hex(0xf3f0fa);
     t.glassGlow = hex(0x9fc4ff);
     t.runningDot = hex(0x2b2b38);
     return t;

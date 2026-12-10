@@ -54,6 +54,7 @@ public:
     void toggleMaximized(WindowId id);
     void switchWorkspace(int ws);
     void moveToWorkspace(WindowId id, int ws);
+    void fitToWorkArea();                        // keep every window reachable after the area changes
 
     // ---- queries
     Window* find(WindowId id);

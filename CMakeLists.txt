@@ -16,7 +16,7 @@ set(MATC ${FILAMENT_DIR}/bin/matc)
 find_package(SDL3 REQUIRED CONFIG)
 
 # ---- Materials ---------------------------------------------------------------------------
-file(GLOB MATERIAL_SOURCES ${CMAKE_SOURCE_DIR}/materials/*.mat)
+file(GLOB MATERIAL_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/materials/*.mat)
 set(MATERIAL_OUTPUTS)
 foreach(mat ${MATERIAL_SOURCES})
     get_filename_component(name ${mat} NAME_WE)

@@ -111,7 +111,11 @@ void Background::update(Gfx& gfx, float t, float dt, float2 pointer, Screen cons
     mParallax.y = approach(mParallax.y, pointer.y, 2.5f, dt);
     // Keep the landscape at a fixed distance from the camera whatever the output size.
     float3 rootPos{ -mParallax.x * 0.9f, -7.2f + mParallax.y * 0.35f, screen.distance - 16.8f - 4.0f };
-    gfx.setTransform(mRoot, mat4f::translation(rootPos) * mat4f::rotation(mParallax.x * 0.015f, float3{ 0, 1, 0 }));
+    // Scaling about the camera leaves the picture unchanged but pushes every piece of the
+    // landscape far behind the UI layer, so nothing can ever intersect the dock or windows.
+    float3 cam = screen.cameraPos();
+    mat4f push = mat4f::translation(cam) * mat4f::scaling(float3(kDepthScale)) * mat4f::translation(-cam);
+    gfx.setTransform(mRoot, push * mat4f::translation(rootPos) * mat4f::rotation(mParallax.x * 0.015f, float3{ 0, 1, 0 }));
 
     for (auto& s : mShapes) {
         float3 p = s.base + float3{ 0.0f, std::sin(t * s.bobFreq + s.phase) * s.bobAmp, 0.0f };

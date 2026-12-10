@@ -4,8 +4,8 @@ A 3D desktop shell / window-manager prototype rendered with [Filament](https://g
 It is meant to become a Wayland compositor; for now it runs as a macOS app with mock windows.
 
 - **Background:** pastel dunes under a procedural sky, with glossy shapes drifting above them. The sun casts soft (PCSS) shadows and the scene has a gentle mouse parallax.
-- **Top bar:** a floating frosted-glass slab (screen-space refraction blurs the scene behind it). It holds raised workspace pills, the focused app's name and menus, and on the right search, battery, Wi-Fi, control centre and a live clock.
-- **Dock:** a thick frosted shelf of glass cubes with rounded corners (custom shader). Each app icon is a billboard inside its cube, so it always faces the camera. The dock magnifies under the pointer like macOS, shows tooltips, and marks running apps with dots.
+- **Top bar:** just its elements floating over the wallpaper: raised workspace pills, the focused app's name and menus, and on the right search, battery, Wi-Fi, control centre and a live clock. A frosted slab behind them can be switched back on (`kShowSlab` in `TopBar.cpp`).
+- **Dock:** a pearly shelf of white "liquid glass" cubes (custom shader). The glass refracts what's behind it in screen space, lensing hardest across the rounded vertices; the edges stay crisp. A mirror clear coat and a rim light slide over the glass as the cubes turn and lean towards the pointer. Each icon is a billboard inside its cube, so it always faces the camera. The icons are the real ones of installed apps (Finder, Chrome, Safari, Ghostty, Docker, Obsidian, Blender, Xcode, …), with generated art as a fallback. The dock magnifies under the pointer like macOS, shows tooltips, and marks running apps with dots.
 - **Focused app:** its cube jumps out of the dock to the bottom-left corner, grows and keeps spinning there. When focus moves on, it flies back.
 - **Windows:** 3D slabs with a title bar, traffic lights and a soft drop shadow. They grow out of their app's cube when opened, shrink back into it when closed or minimized, tilt while you drag them, and resize live without stretching their rounded corners.
 
@@ -36,6 +36,7 @@ Materials in `materials/*.mat` are compiled by `matc` during the build and copie
 | Switch desktop | Click a pill in the top bar, Ctrl+1…4, or Ctrl+← / → |
 | Move window to next/prev desktop | Ctrl+Shift+← / → |
 | Unfocus everything | Click the empty desktop |
+| UI scale (like display scaling) | ⌘+ / ⌘− / ⌘0 |
 | Quit | ⌘Q |
 
 Dev flags: `--autoplay` runs a scripted demo through the real input handlers (open apps, drag, minimize, switch desktops, close, resize, maximize). `--screenshot out.png --at 2,5.5 --quit` writes PNGs of the output at those times. `--size 1280x800` sets the window size. `FD_PERF=1` prints the frame rate.
@@ -55,7 +56,9 @@ materials/     Filament materials: glass_cube, frosted, window, sprite, shadow, 
 
 - **Coordinates.** The WindowManager works in logical points with a top-left origin, as a compositor does. `Screen` maps points to world space: the camera's distance is chosen so the z = 0 plane fills the output, and anything at depth z is scaled by `(D - z) / D`. Every UI element therefore keeps its exact on-screen footprint whatever its depth, and hit-testing stays in 2D.
 - **Reconciliation.** Each frame the scene reads WindowManager state and animates towards it. Windows appearing, disappearing or getting minimized all go through this one path.
-- **Glass cube draw order.** Each cube is three renderables: inner walls (front-face culled), then the icon billboard, then outer walls. Priorities 5/6/7 enforce that order. The frosted top bar and shelf use screen-space refraction; the cubes are blended, so they render after it and correctly show the shelf behind them.
+- **Glass cubes.** The icon is an alpha-tested billboard in the opaque pass. The cube is a refractive (screen-space) renderable drawn after that pass, so it lenses the icon, the shelf and the wallpaper. The shelf is deliberately opaque for the same reason. The cube mesh (`makeVertexRoundedCube`) cuts the 8 vertices with a sphere. Flat areas keep exact face normals, so edges stay crisp without MSAA sparkle; only the rounded caps get smoothed normals.
+- **Layers.** The landscape is scaled about the camera (`kDepthScale`). The picture is unchanged, but every part of it sits far behind the UI, so the dock and windows can never intersect it.
+- **Anti-aliasing.** MSAA 4× with a tone-mapped custom resolve, plus FXAA, plus 1.5× supersampling on displays under 1.5× density. The glass uses specular anti-aliasing.
 - **Theme.** Every colour and light level lives in `scene/Theme.h`. `Theme::dark()` exists as a stub; a dark mode means filling in its values and regenerating the environment.
 
 ### Plugging in Wayland

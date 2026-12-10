@@ -1,52 +1,63 @@
-// Glossy glass shell used for the dock icon cubes.
-// Rendered as two renderables sharing this material: back faces first (inner walls),
-// then the icon sprite, then front faces. Blending is premultiplied "transparent", which
-// keeps specular highlights at full strength while the body stays see-through.
+// "Liquid glass" shell for the dock cubes, in white (opal) glass.
+// Screen-space refraction lenses whatever is behind the cube (the icon billboard inside it,
+// the shelf, the wallpaper) and bends it hardest across the rounded corners. On top of that:
+// mirror-like clear coat reflections of the studio panels, a rim highlight that slides around
+// the silhouette as the cube turns, and a faint dispersion-like tint split on the edges.
 material {
-    name : GlassCube,
+    name : LiquidGlass,
     shadingModel : lit,
-    blending : transparent,
-    doubleSided : true,
-    depthWrite : false,
+    blending : opaque,
+    refractionMode : screenspace,
+    refractionType : solid,
     specularAmbientOcclusion : none,
+    // the bevels are thinner than a pixel at dock size: widen highlights where normals
+    // change quickly so the bright studio reflections don't break up into dashes
+    specularAntiAliasing : true,
+    specularAntiAliasingVariance : 0.3,
+    specularAntiAliasingThreshold : 0.2,
     parameters : [
-        { type : float3, name : tint },        // glass body tint (linear)
-        { type : float,  name : faceAlpha },   // opacity looking straight through a face
-        { type : float,  name : edgeAlpha },   // opacity at grazing angles / bevels
-        { type : float,  name : highlight },   // 0..1 hover/active glow
-        { type : float3, name : glowColor }
-    ],
-    variables : [ objPos ],
-    requires : [ position ]
-}
-
-vertex {
-    void materialVertex(inout MaterialVertexInputs material) {
-        material.objPos = float4(getPosition().xyz, 0.0);
-    }
+        { type : float3, name : tint },        // body colour seen through the glass
+        { type : float,  name : thickness },   // world units, ~ cube size
+        { type : float,  name : ior },
+        { type : float,  name : highlight },   // 0..1 hover / active glow
+        { type : float3, name : glowColor },
+        { type : float3, name : rimColor },
+        { type : float3, name : lightDir }     // world-space direction *towards* the key light
+    ]
 }
 
 fragment {
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
-        float NoV = clamp(abs(dot(getWorldNormalVector(), getWorldViewVector())), 0.0, 1.0);
-        float fres = pow(1.0 - NoV, 2.5);
+        float3 N = getWorldNormalVector();
+        float3 V = getWorldViewVector();
+        float NoV = max(saturate(dot(N, V)), 0.12);   // capped grazing: avoids HDR edge sparkle
+        float fres = pow(1.0 - NoV, 3.0);
 
-        // Faked thickness: glass looks denser along the rounded bevels and edges.
-        float3 p = abs(variable_objPos.xyz);
-        float edge = smoothstep(0.36, 0.5, max(max(min(p.x, p.y), min(p.y, p.z)), min(p.x, p.z)));
-
-        float a = mix(materialParams.faceAlpha, materialParams.edgeAlpha, clamp(fres + edge * 0.6, 0.0, 1.0));
-        a = clamp(a + materialParams.highlight * 0.08, 0.0, 1.0);
-
-        // edges read darker/denser like real thick glass; faces stay clear
-        float3 body = mix(materialParams.tint, materialParams.tint * float3(0.55, 0.62, 0.78), edge);
-        material.baseColor = float4(body * a, a);
-        material.roughness = 0.04;
+        // White (opal) glass: clearest looking straight through a face so the icon stays
+        // readable, milkier and more frosted towards the bevels and rounded vertices.
+        float clarity = smoothstep(0.12, 0.75, NoV);
+        material.baseColor = float4(materialParams.tint, 1.0);
+        material.roughness = mix(0.06, 0.0, clarity);
         material.metallic = 0.0;
         material.reflectance = 0.75;
+        material.transmission = mix(0.6, 0.93, clarity);
+        material.ior = materialParams.ior;
+        material.thickness = materialParams.thickness;
+        material.absorption = float3(0.0);
         material.clearCoat = 1.0;
-        material.clearCoatRoughness = 0.02;
-        material.emissive = float4(materialParams.glowColor * (materialParams.highlight * (0.25 + fres) * 0.6), 0.0);
+        material.clearCoatRoughness = 0.06;
+
+        // Rim light: brightest where the silhouette faces the key light, so it runs along the
+        // rounded corners and morphs as the cube rotates.
+        float3 L = normalize(materialParams.lightDir);
+        float facing = saturate(dot(N, L) * 0.5 + 0.5);
+        float rim = fres * (0.25 + 1.6 * pow(facing, 4.0));
+        // dispersion-ish: warm on one side of the rim, cool on the other
+        float3 split = mix(float3(0.55, 0.75, 1.0), float3(1.0, 0.8, 0.7), facing);
+        float3 glow = materialParams.glowColor * materialParams.highlight * (0.15 + fres);
+        // a little self-light keeps the milky body reading white rather than grey
+        float3 milk = materialParams.tint * (0.02 + 0.06 * (1.0 - clarity));
+        material.emissive = float4(materialParams.rimColor * split * rim + glow + milk, 0.0);
     }
 }

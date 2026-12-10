@@ -15,6 +15,9 @@ constexpr float kBarDepth = 0.16f;
 constexpr float kFrontZ = kBarZ + kBarDepth * 0.5f;
 constexpr float kPillH = 18.0f;
 constexpr float kSpacing = 14.0f;
+// The bar is just its elements floating over the wallpaper; flip this to bring back the
+// frosted glass slab behind them.
+constexpr bool kShowSlab = false;
 
 const char* kMenuTitles[] = { "File", "Edit", "View", "Window", "Help" };
 
@@ -46,6 +49,10 @@ void TopBar::create(Gfx& gfx, Theme const& theme, Screen const& screen) {
 
     miShadow = gfx.instance(Mat::SoftShadow);
     mBarShadow = gfx.createRenderable(gfx.quad, miShadow, { .priority = 3 });
+    if (!kShowSlab) {
+        gfx.setVisible(mBar, false);
+        gfx.setVisible(mBarShadow, false);
+    }
 
     miHighlight = gfx.instance(Mat::LitColor);
     miHighlight->setParameter("baseColor", float3(0.92f, 0.92f, 0.97f));

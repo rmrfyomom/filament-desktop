@@ -8,6 +8,10 @@
 
 namespace fd {
 
+// How far the landscape is pushed back (scaled about the camera). Distances used for fog and
+// shadows must be multiplied by this.
+constexpr float kDepthScale = 3.5f;
+
 // The "wallpaper": pastel dunes rolling to a hazy horizon with glossy shapes drifting above
 // them. It reacts to the pointer with a gentle parallax.
 class Background {

@@ -1,5 +1,6 @@
 #include "scene/Environment.h"
 
+#include "scene/Background.h"
 #include "util/Anim.h"
 
 #include <filament-iblprefilter/IBLPrefilterContext.h>
@@ -138,7 +139,7 @@ void Environment::create(Gfx& gfx, Theme const& th) {
     so.cascadeSplitPositions[0] = 0.18f;
     so.cascadeSplitPositions[1] = 0.38f;
     so.cascadeSplitPositions[2] = 0.65f;
-    so.shadowFar = 140.0f;
+    so.shadowFar = 140.0f * kDepthScale;
     so.stable = true;
     so.normalBias = 1.2f;
     LightManager::Builder(LightManager::Type::SUN)

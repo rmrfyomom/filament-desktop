@@ -132,6 +132,23 @@ void WindowManager::moveToWorkspace(WindowId id, int ws) {
     bump();
 }
 
+void WindowManager::fitToWorkArea() {
+    Rect a = mWorkArea;
+    for (auto& w : mWindows) {
+        Rect r = w.maximized ? a : w.rect;
+        r.w = std::min(r.w, a.w);
+        r.h = std::min(r.h, a.h);
+        r.x = std::clamp(r.x, a.x - r.w + 80.0f, a.x + a.w - 80.0f);
+        r.y = std::clamp(r.y, a.y, a.y + a.h - 40.0f);
+        if (!(r == w.rect)) {
+            bool resized = r.w != w.rect.w || r.h != w.rect.h;
+            w.rect = r;
+            if (resized && mHooks.configure) mHooks.configure(w.id, r.w, r.h);
+            bump();
+        }
+    }
+}
+
 Window* WindowManager::find(WindowId id) {
     for (auto& w : mWindows) if (w.id == id) return &w;
     return nullptr;

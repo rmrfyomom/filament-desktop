@@ -28,6 +28,10 @@ struct AppInfo {
     unsigned colorB = 0x3a5bd9;
     IconShape shape = IconShape::RoundedSquare;
     float defaultW = 760, defaultH = 480;
+    // Where the real icon comes from: an application bundle on macOS (an icon-theme name
+    // from the .desktop file on Linux). "@trash" asks for the system trash icon. Empty or
+    // missing -> generated art from symbol/colours/shape above.
+    std::string iconPath;
 };
 
 } // namespace fd

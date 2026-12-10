@@ -1,0 +1,25 @@
+// Icon art inside a glass cube. Alpha-tested (with alpha-to-coverage under MSAA) so it lives
+// in the opaque pass, which is what the cube's screen-space refraction samples.
+material {
+    name : Icon,
+    shadingModel : unlit,
+    blending : masked,
+    maskThreshold : 0.4,
+    alphaToCoverage : true,
+    doubleSided : true,
+    parameters : [
+        { type : sampler2d, name : image },
+        { type : float, name : brightness }
+    ],
+    requires : [ uv0 ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        float4 c = texture(materialParams_image, getUV0());
+        // un-premultiply for the masked path
+        float3 rgb = c.a > 0.0 ? c.rgb / c.a : float3(0.0);
+        material.baseColor = float4(rgb * materialParams.brightness, c.a);
+    }
+}

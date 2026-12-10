@@ -30,17 +30,28 @@ constexpr float kExposure = 1.15f;
 
 std::vector<AppInfo> mockApps() {
     return {
-        { "files", "Files", "folder.fill", 0x79c2ff, 0x2f74f0, IconShape::RoundedSquare, 820, 520 },
-        { "browser", "Browser", "globe.americas.fill", 0x6ee7d8, 0x1f9e8f, IconShape::Circle, 980, 600 },
-        { "terminal", "Terminal", "terminal.fill", 0x5b6474, 0x1c2030, IconShape::Squircle, 700, 440 },
-        { "mail", "Mail", "envelope.fill", 0x8fd0ff, 0x3b7bf6, IconShape::Hexagon, 900, 560 },
-        { "music", "Music", "music.note", 0xff8fab, 0xf0386b, IconShape::Circle, 760, 480 },
-        { "photos", "Photos", "camera.macro", 0xffd166, 0xff7b39, IconShape::Squircle, 880, 580 },
-        { "notes", "Notes", "note.text", 0xfff1a1, 0xf2b631, IconShape::RoundedSquare, 620, 520 },
-        { "messages", "Messages", "message.fill", 0x8af5a8, 0x1fb954, IconShape::Circle, 680, 520 },
-        { "calendar", "Calendar", "calendar", 0xffa597, 0xec4a3c, IconShape::Diamond, 860, 560 },
-        { "settings", "Settings", "gearshape.fill", 0xc3c7d2, 0x6b7184, IconShape::Bare, 700, 500 },
-        { "trash", "Trash", "trash.fill", 0xdfe3ea, 0x9aa1b1, IconShape::Bare, 640, 420 },
+        { "finder", "Finder", "folder.fill", 0x79c2ff, 0x2f74f0, IconShape::RoundedSquare, 820, 520,
+          "/System/Library/CoreServices/Finder.app" },
+        { "chrome", "Google Chrome", "globe.americas.fill", 0x6ee7d8, 0x1f9e8f, IconShape::Circle, 1000, 620,
+          "/Applications/Google Chrome.app" },
+        { "safari", "Safari", "safari", 0x8fd0ff, 0x3b7bf6, IconShape::Circle, 980, 600, "/Applications/Safari.app" },
+        { "ghostty", "Ghostty", "terminal.fill", 0x5b6474, 0x1c2030, IconShape::Squircle, 720, 460,
+          "/Applications/Ghostty.app" },
+        { "docker", "Docker", "shippingbox.fill", 0x8fd0ff, 0x1d63ed, IconShape::RoundedSquare, 900, 560,
+          "/Applications/Docker.app" },
+        { "obsidian", "Obsidian", "diamond.fill", 0xb79cff, 0x6c3fd1, IconShape::Hexagon, 880, 580,
+          "/Applications/Obsidian.app" },
+        { "blender", "Blender", "circle.circle.fill", 0xffb36b, 0xe87d0d, IconShape::Circle, 1000, 620,
+          "/Applications/Blender.app" },
+        { "xcode", "Xcode", "hammer.fill", 0x8fd0ff, 0x1d63ed, IconShape::RoundedSquare, 1000, 620,
+          "/Applications/Xcode.app" },
+        { "music", "Music", "music.note", 0xff8fab, 0xf0386b, IconShape::Circle, 760, 480,
+          "/System/Applications/Music.app" },
+        { "messages", "Messages", "message.fill", 0x8af5a8, 0x1fb954, IconShape::Circle, 680, 520,
+          "/System/Applications/Messages.app" },
+        { "settings", "System Settings", "gearshape.fill", 0xc3c7d2, 0x6b7184, IconShape::Bare, 700, 500,
+          "/System/Applications/System Settings.app" },
+        { "trash", "Trash", "trash.fill", 0xdfe3ea, 0x9aa1b1, IconShape::Bare, 640, 420, "@trash" },
     };
 }
 
@@ -96,12 +107,14 @@ bool Shell::init(SDL_Window* window, void* nativeLayer, ShellOptions const& opti
 void Shell::setupView() {
     View& v = *mView;
     v.setPostProcessingEnabled(true);
-    v.setAntiAliasing(View::AntiAliasing::NONE);
-    v.setMultiSampleAntiAliasingOptions({ .enabled = true, .sampleCount = 4 });
+    // MSAA 4x for geometry edges + FXAA on top for shader aliasing (thin highlights, text quads).
+    v.setAntiAliasing(View::AntiAliasing::FXAA);
+    // customResolve tone-maps samples before averaging, which tames HDR sparkle on glass edges
+    v.setMultiSampleAntiAliasingOptions({ .enabled = true, .sampleCount = 4, .customResolve = true });
 
     View::AmbientOcclusionOptions ao;
     ao.enabled = true;
-    ao.radius = 0.9f;
+    ao.radius = 1.2f;
     ao.intensity = 0.8f;
     ao.power = 1.2f;
     ao.quality = View::QualityLevel::MEDIUM;
@@ -118,10 +131,10 @@ void Shell::setupView() {
 
     View::FogOptions fog;
     fog.enabled = true;
-    fog.distance = 45.0f;
-    fog.density = 0.008f;
-    fog.height = -6.0f;
-    fog.heightFalloff = 0.06f;
+    fog.distance = 45.0f * kDepthScale;
+    fog.density = 0.008f / kDepthScale;
+    fog.height = -6.0f * kDepthScale;
+    fog.heightFalloff = 0.06f / kDepthScale;
     fog.maximumOpacity = 0.55f;
     fog.color = { mTheme.fogColor.x, mTheme.fogColor.y, mTheme.fogColor.z };
     v.setFogOptions(fog);
@@ -150,11 +163,30 @@ void Shell::resize() {
     SDL_GetWindowSizeInPixels(mWindow, &pw, &ph);
     SDL_GetWindowSize(mWindow, &lw, &lh);
     float dpr = lw > 0 ? float(pw) / float(lw) : 1.0f;
-    mScreen.update(float(lw), float(lh), dpr);
-    mView->setViewport({ 0, 0, uint32_t(pw), uint32_t(ph) });
-    mCamera->setProjection(mScreen.fovDeg, double(pw) / double(std::max(ph, 1)), 0.5, 600.0, Camera::Fov::VERTICAL);
+    float s = mUiScale.value;
+    mScreen.update(float(lw) / s, float(lh) / s, dpr * s);
+    // rasterize text for where the scale is heading, not every animation step
+    mScreen.dpr = dpr * mUiScale.target;
+    if (pw != mPixelW || ph != mPixelH) {
+        mPixelW = pw;
+        mPixelH = ph;
+        mView->setViewport({ 0, 0, uint32_t(pw), uint32_t(ph) });
+        // Full-scene supersampling on low-density displays (Retina is already dense enough).
+        View::DynamicResolutionOptions dr;
+        dr.enabled = dpr < 1.5f;
+        dr.minScale = dr.maxScale = { 1.5f, 1.5f };
+        dr.homogeneousScaling = true;
+        dr.quality = View::QualityLevel::HIGH;
+        mView->setDynamicResolutionOptions(dr);
+    }
+    mCamera->setProjection(mScreen.fovDeg, double(pw) / double(std::max(ph, 1)), 0.5, 700.0 * kDepthScale,
+                           Camera::Fov::VERTICAL);
     float d = mScreen.distance;
     mCamera->lookAt({ 0, 0, d }, { 0, 0, 0 }, { 0, 1, 0 });
+}
+
+void Shell::setUiScale(float target) {
+    mUiScale.target = std::clamp(std::round(target * 10.0f) / 10.0f, 0.7f, 2.0f);
 }
 
 void Shell::updateWorkArea() {
@@ -170,9 +202,10 @@ void Shell::handleEvent(SDL_Event const& e) {
         case SDL_EVENT_QUIT: mQuit = true; break;
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
         case SDL_EVENT_WINDOW_RESIZED: resize(); updateWorkArea(); break;
-        case SDL_EVENT_MOUSE_MOTION: onPointerMove(e.motion.x, e.motion.y); break;
+        case SDL_EVENT_MOUSE_MOTION: onPointerMove(e.motion.x / mUiScale.value, e.motion.y / mUiScale.value); break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
-            if (e.button.button == SDL_BUTTON_LEFT) onPointerDown(e.button.x, e.button.y, e.button.clicks);
+            if (e.button.button == SDL_BUTTON_LEFT)
+                onPointerDown(e.button.x / mUiScale.value, e.button.y / mUiScale.value, e.button.clicks);
             break;
         case SDL_EVENT_MOUSE_BUTTON_UP:
             if (e.button.button == SDL_BUTTON_LEFT) onPointerUp();
@@ -304,7 +337,13 @@ void Shell::onKey(SDL_KeyboardEvent const& k) {
     bool cmd = k.mod & SDL_KMOD_GUI;
     bool ctrl = k.mod & SDL_KMOD_CTRL;
     WindowId f = mWm.focused();
-    if (cmd && k.key == SDLK_N) {
+    if (cmd && (k.key == SDLK_EQUALS || k.key == SDLK_PLUS || k.key == SDLK_KP_PLUS)) {
+        setUiScale(mUiScale.target + 0.1f);
+    } else if (cmd && (k.key == SDLK_MINUS || k.key == SDLK_KP_MINUS)) {
+        setUiScale(mUiScale.target - 0.1f);
+    } else if (cmd && (k.key == SDLK_0 || k.key == SDLK_KP_0)) {
+        setUiScale(1.0f);
+    } else if (cmd && k.key == SDLK_N) {
         int i = mDock.indexOf(mWm.focusedApp());
         mBackend->launch(i >= 0 ? mApps[size_t(i)] : mApps[0]);
     } else if (cmd && k.key == SDLK_W && f) {
@@ -399,9 +438,9 @@ void Shell::buildAutoplay() {
         return { r.x + r.w * 0.5f, r.y + 14.0f };
     };
     auto& a = mAutoplay;
-    a.push_back({ 0.8, [=] { clickApp("files"); } });
+    a.push_back({ 0.8, [=] { clickApp("finder"); } });
     a.push_back({ 1.6, [=] { clickApp("music"); } });
-    a.push_back({ 2.4, [=] { clickApp("terminal"); } });
+    a.push_back({ 2.4, [=] { clickApp("ghostty"); } });
     // drag the Music window by its title bar
     a.push_back({ 3.4, [=, this] {
         float2 p = titleOf("music");
@@ -418,7 +457,7 @@ void Shell::buildAutoplay() {
     }
     a.push_back({ 4.3, [=, this] { onPointerUp(); } });
     // hover the dock to show magnification
-    a.push_back({ 5.0, [=, this] { float2 p = mDock.anchorOf("mail"); onPointerMove(p.x + 10.0f, p.y); } });
+    a.push_back({ 5.0, [=, this] { float2 p = mDock.anchorOf("docker"); onPointerMove(p.x + 10.0f, p.y); } });
     // minimize the focused window (Music) with its yellow button
     a.push_back({ 6.0, [=, this] {
         Rect r = mWm.find(mWm.focused())->rect;
@@ -426,7 +465,7 @@ void Shell::buildAutoplay() {
     } });
     // switch to desktop 2, open a browser there, come back, close the top window
     a.push_back({ 7.0, [=, this] { float2 p = mTopBar.workspaceCenter(1); clickAt(p.x, p.y); } });
-    a.push_back({ 8.0, [=] { clickApp("browser"); } });
+    a.push_back({ 8.0, [=] { clickApp("chrome"); } });
     a.push_back({ 9.2, [=, this] { float2 p = mTopBar.workspaceCenter(0); clickAt(p.x, p.y); } });
     a.push_back({ 10.2, [=, this] {
         if (!mWm.focused()) return;
@@ -448,6 +487,14 @@ void Shell::buildAutoplay() {
             onPointerMove(mGrabStartX - 220.0f * u, mGrabStartY - 120.0f * u);
         } });
     a.push_back({ 11.8, [=, this] { onPointerUp(); } });
+    // ⌘+ twice: zoom the whole desktop to 120%
+    a.push_back({ 13.4, [=, this] {
+        SDL_KeyboardEvent k{};
+        k.mod = SDL_KMOD_GUI;
+        k.key = SDLK_EQUALS;
+        onKey(k);
+        onKey(k);
+    } });
     a.push_back({ 12.6, [=, this] {
         Rect r = mWm.find(mWm.focused())->rect;
         clickAt(r.x + 18.0f + 40.0f, r.y + 16.0f);
@@ -472,6 +519,12 @@ void Shell::frame(float dt) {
     }
     if (mOptions.autoplay) runAutoplay();
     mBackend->dispatch();
+    if (!mUiScale.settled(1e-4f)) {
+        mUiScale.update(dt);
+        resize();
+        updateWorkArea();
+        mWm.fitToWorkArea();
+    }
     updateWorkArea();
 
     // mock battery: drains slowly, charges back up from 20%

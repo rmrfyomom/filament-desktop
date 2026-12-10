@@ -201,10 +201,11 @@ public:
 
     Bitmap appIcon(AppInfo const& app, int px) override {
         @autoreleasepool {
+            if (Bitmap real = installedIcon(app.iconPath, px); !real.empty()) return real;
             Canvas cv(px, px);
             CGContextRef ctx = cv.ctx;
             float s = float(px);
-            CGRect body = CGRectInset(CGRectMake(0, 0, s, s), s * 0.06f, s * 0.06f);
+            CGRect body = CGRectInset(CGRectMake(0, 0, s, s), s * 0.03f, s * 0.03f);
             NSImage* sym = symbolImage(app.symbol, s * 0.42f, 600);
 
             if (app.shape == IconShape::Bare) {
@@ -267,6 +268,29 @@ public:
             }
             return cv.take();
         }
+    }
+
+    // The app's own icon, as Finder and the Dock show it.
+    Bitmap installedIcon(std::string const& path, int px) {
+        if (path.empty()) return {};
+        NSImage* img = nil;
+        if (path == "@trash") {
+            img = [NSImage imageNamed:NSImageNameTrashEmpty];
+        } else {
+            NSString* p = [NSString stringWithUTF8String:path.c_str()];
+            if (![[NSFileManager defaultManager] fileExistsAtPath:p]) return {};
+            img = [[NSWorkspace sharedWorkspace] iconForFile:p];
+        }
+        if (!img) return {};
+        Canvas cv(px, px);
+        // macOS icon art carries ~10% transparent margin; enlarge a little so it fills the cube
+        float grow = px * 0.06f;
+        CGRect r = CGRectMake(-grow, -grow, px + 2 * grow, px + 2 * grow);
+        cv.withAppKit([&] {
+            [img drawInRect:NSRectFromCGRect(r) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+                   fraction:1.0];
+        });
+        return cv.take();
     }
 
     bool writePng(std::string const& path, int w, int h, uint8_t const* rgba) override {

@@ -23,6 +23,7 @@ constexpr float kDockZ = 3.0f;
 constexpr float kCornerSize = 124.0f;
 constexpr float kCornerZ = 3.4f;
 constexpr float kFlightTime = 0.8f;
+constexpr float kIconScale = 0.8f;     // icon billboard size relative to the cube
 
 mat4f billboard(float3 worldPos, float3 cam) {
     float3 z = normalize(cam - worldPos);
@@ -51,11 +52,14 @@ void Dock::create(Gfx& gfx, Theme const& theme, std::vector<AppInfo> const& apps
     mScreen = screen;
 
     // Shelf
-    miShelf = gfx.instance(Mat::Frosted);
-    miShelf->setParameter("tint", theme.frostTint);
-    miShelf->setParameter("frost", theme.frostRoughness);
-    miShelf->setParameter("transmission", theme.frostTransmission);
-    miShelf->setParameter("thickness", 0.05f);
+    // Opaque, pearly shelf: it has to be in the opaque pass so the refractive cubes standing
+    // on it can see (and bend) it.
+    miShelf = gfx.instance(Mat::LitColor);
+    miShelf->setParameter("baseColor", theme.shelfColor);
+    miShelf->setParameter("roughness", 0.22f);
+    miShelf->setParameter("metallic", 0.0f);
+    miShelf->setParameter("clearCoat", 1.0f);
+    miShelf->setParameter("emissive", theme.shelfColor * 0.12f);
     mShelfBox.create(gfx.engine(), float3{ 4.0f, kShelfH * kUnitsPerPt * 0.5f, kShelfDepth * 0.5f },
                      float3{ 0.1f, 0.0999f, 0.0999f }, 6, false);
     mShelf = gfx.createRenderable(mShelfBox.mesh(), miShelf);
@@ -74,27 +78,21 @@ void Dock::create(Gfx& gfx, Theme const& theme, std::vector<AppInfo> const& apps
         it.root = gfx.createGroup();
 
         it.icon = gfx.createTexture(gfx.raster().appIcon(app, 256), true);
-        it.miSprite = gfx.instance(Mat::Sprite);
+        // The icon is an alpha-tested billboard in the opaque pass; the glass refracts it.
+        it.miSprite = gfx.instance(Mat::Icon);
         it.miSprite->setParameter("image", it.icon, gfx.sampler(true));
-        it.miSprite->setParameter("color", float4(1.0f));
-        it.miSprite->setParameter("exposureComp", 1.0f);
+        it.miSprite->setParameter("brightness", 1.0f);
+        it.sprite = gfx.createRenderable(gfx.quad, it.miSprite, { .culling = false }, it.root);
 
-        auto glass = [&](MaterialInstance::CullingMode cull) {
-            auto* mi = gfx.instance(Mat::GlassCube);
-            mi->setParameter("tint", theme.glassTint);
-            mi->setParameter("faceAlpha", theme.glassFaceAlpha);
-            mi->setParameter("edgeAlpha", theme.glassEdgeAlpha);
-            mi->setParameter("highlight", 0.0f);
-            mi->setParameter("glowColor", theme.glassGlow);
-            mi->setCullingMode(cull);
-            return mi;
-        };
-        it.miBack = glass(MaterialInstance::CullingMode::FRONT);
-        it.miFront = glass(MaterialInstance::CullingMode::BACK);
-        // draw order inside one cube: inner walls, icon, outer walls
-        it.glassBack = gfx.createRenderable(gfx.cube.mesh(), it.miBack, { .priority = 5 }, it.root);
-        it.sprite = gfx.createRenderable(gfx.quad, it.miSprite, { .priority = 6, .culling = false }, it.root);
-        it.glassFront = gfx.createRenderable(gfx.cube.mesh(), it.miFront, { .priority = 7 }, it.root);
+        it.miGlass = gfx.instance(Mat::GlassCube);
+        it.miGlass->setParameter("tint", theme.glassTint);
+        it.miGlass->setParameter("ior", theme.glassIor);
+        it.miGlass->setParameter("thickness", 0.5f);
+        it.miGlass->setParameter("highlight", 0.0f);
+        it.miGlass->setParameter("glowColor", theme.glassGlow);
+        it.miGlass->setParameter("rimColor", theme.glassRim);
+        it.miGlass->setParameter("lightDir", normalize(float3{ -0.45f, 0.8f, 0.4f }));
+        it.glass = gfx.createRenderable(gfx.glassCube, it.miGlass, {}, it.root);
 
         it.miDot = gfx.instance(Mat::LitColor);
         it.miDot->setParameter("baseColor", theme.runningDot);
@@ -119,6 +117,7 @@ void Dock::create(Gfx& gfx, Theme const& theme, std::vector<AppInfo> const& apps
 void Dock::setPointer(float x, float y) {
     mPointerX = x;
     mPointerY = y;
+    mPointerKnown = true;
     float top = shelfTopY(mScreen) - kBase * 1.7f - 16.0f;
     mPointerInside = y >= top && y <= mScreen.hPt && x >= mShelfLeft - 10.0f && x <= mShelfRight + 10.0f;
 }
@@ -281,14 +280,22 @@ void Dock::update(Gfx& gfx, float t, float dt, Screen const& screen, State const
         float3 wp = screen.toWorld(it.cur.x, it.cur.y, it.cur.z);
         float size = it.curSize * k * s;
         gfx.setTransform(it.root, mat4f::translation(wp) * mat4f::scaling(float3(size)));
-        mat4f rot = mat4f::rotation(tilt, float3{ 1, 0, 0 }) *
-                    mat4f::rotation(it.spin + it.hoverRot.value + 0.18f * std::sin(t * 0.6f + it.phase),
+        // Cubes lean towards the pointer, so moving the mouse makes the light flow over them.
+        float lookX = 0.0f, lookY = 0.0f;
+        if (mPointerKnown) {
+            lookX = std::clamp((mPointerX - it.cur.x) / 700.0f, -1.0f, 1.0f);
+            lookY = std::clamp((mPointerY - it.cur.y) / 500.0f, -1.0f, 1.0f);
+        }
+        it.lookX = approach(it.lookX, lookX, 5.0f, dt);
+        it.lookY = approach(it.lookY, lookY, 5.0f, dt);
+        mat4f rot = mat4f::rotation(tilt + it.lookY * 0.45f, float3{ 1, 0, 0 }) *
+                    mat4f::rotation(it.spin + it.hoverRot.value + it.lookX * 0.6f +
+                                        0.12f * std::sin(t * 0.6f + it.phase),
                                     float3{ 0, 1, 0 });
-        gfx.setTransform(it.glassBack, rot);
-        gfx.setTransform(it.glassFront, rot);
-        gfx.setTransform(it.sprite, billboard(wp, cam) * mat4f::scaling(float3{ 0.66f, 0.66f, 1.0f }));
-        it.miBack->setParameter("highlight", it.glow.value);
-        it.miFront->setParameter("highlight", it.glow.value);
+        gfx.setTransform(it.glass, rot);
+        gfx.setTransform(it.sprite, billboard(wp, cam) * mat4f::scaling(float3{ kIconScale, kIconScale, 1.0f }));
+        it.miGlass->setParameter("highlight", it.glow.value);
+        it.miGlass->setParameter("thickness", size * 0.18f);
 
         // running indicator on the shelf's front edge
         float dz = kDockZ + kShelfDepth * 0.5f + 0.01f;

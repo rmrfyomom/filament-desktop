@@ -47,8 +47,8 @@ private:
     enum class Place { Dock, ToCorner, Corner, ToDock };
     struct Item {
         AppInfo app;
-        Entity root, glassBack, glassFront, sprite, dot;
-        filament::MaterialInstance *miBack = nullptr, *miFront = nullptr, *miSprite = nullptr, *miDot = nullptr;
+        Entity root, glass, sprite, dot;
+        filament::MaterialInstance *miGlass = nullptr, *miSprite = nullptr, *miDot = nullptr;
         filament::Texture* icon = nullptr;
         Spring mag{ 1.0f, 300.0f, 30.0f };
         Spring lift{ 0.0f, 260.0f, 18.0f };
@@ -65,6 +65,7 @@ private:
         float3 cur{};                // current screen-space centre (x, y, z)
         float curSize = 58;
         float phase = 0;
+        float lookX = 0, lookY = 0;  // smoothed lean towards the pointer
     };
 
     float3 slotCenter(Item const& it) const;   // screen-space (x, y, z)
@@ -83,6 +84,7 @@ private:
     Screen mScreen;
     float mPointerX = 0, mPointerY = 0;
     bool mPointerInside = false;
+    bool mPointerKnown = false;
     int mHover = -1;
     float mTopY = 0;
     float mShelfLeft = 0, mShelfRight = 0;

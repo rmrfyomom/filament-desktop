@@ -27,7 +27,7 @@ using filament::math::float4;
 using filament::math::mat4f;
 using utils::Entity;
 
-enum class Mat { GlassCube, Sprite, Frosted, Window, LitColor, SoftShadow, Terrain, Count };
+enum class Mat { GlassCube, Sprite, Frosted, Window, LitColor, SoftShadow, Terrain, Icon, Count };
 
 struct MeshData {
     std::vector<float3> positions;
@@ -106,7 +106,8 @@ public:
     Mesh quad;          // [-0.5, 0.5]^2 in XY, facing +Z, uv (0,0) bottom-left
     Mesh sphere;        // radius 1
     Mesh torus;         // major 1, minor 0.35
-    RoundedBox cube;    // 1x1x1 glass cube
+    RoundedBox cube;    // 1x1x1 rounded box (background shapes)
+    Mesh glassCube;     // 1x1x1 cube with crisp edges and sphere-rounded vertices (dock)
     RoundedBox pill;    // unit pill for UI buttons, see TopBar
 
 private:
@@ -121,5 +122,9 @@ private:
 MeshData makeQuad();
 MeshData makeSphere(int rings, int segments);
 MeshData makeTorus(float major, float minor, int rings, int segments);
+// Unit cube whose 8 vertices are rounded off by a sphere of radius `cornerRadius` (measured
+// from the centre, 0.5..0.866) blended in over `blend`; the middle of each edge stays crisp,
+// softened only by a tiny `edgeBevel`.
+MeshData makeVertexRoundedCube(float cornerRadius, float blend, float edgeBevel, int flatSegments, int bevelSegments);
 
 } // namespace fd
