@@ -18,6 +18,9 @@ find_package(SDL3 REQUIRED CONFIG)
 # ---- Materials ---------------------------------------------------------------------------
 file(GLOB MATERIAL_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/materials/*.mat)
 set(MATERIAL_OUTPUTS)
+# Each material is also copied straight into the app bundle, so editing a .mat alone (which
+# doesn't relink the executable) still reaches the app.
+set(BUNDLE_MATERIALS ${CMAKE_BINARY_DIR}/FilamentDesktop.app/Contents/Resources/materials)
 foreach(mat ${MATERIAL_SOURCES})
     get_filename_component(name ${mat} NAME_WE)
     set(out ${CMAKE_BINARY_DIR}/materials/${name}.filamat)
@@ -25,6 +28,8 @@ foreach(mat ${MATERIAL_SOURCES})
         OUTPUT ${out}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/materials
         COMMAND ${MATC} -a metal -p desktop -o ${out} ${mat}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${BUNDLE_MATERIALS}
+        COMMAND ${CMAKE_COMMAND} -E copy ${out} ${BUNDLE_MATERIALS}/
         DEPENDS ${mat}
         COMMENT "matc ${name}.mat")
     list(APPEND MATERIAL_OUTPUTS ${out})
@@ -62,6 +67,8 @@ target_link_libraries(FilamentDesktop PRIVATE
 add_custom_command(TARGET FilamentDesktop POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_BUNDLE_CONTENT_DIR:FilamentDesktop>/Resources/materials
     COMMAND ${CMAKE_COMMAND} -E copy ${MATERIAL_OUTPUTS} $<TARGET_BUNDLE_CONTENT_DIR:FilamentDesktop>/Resources/materials/
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets/textures
+            $<TARGET_BUNDLE_CONTENT_DIR:FilamentDesktop>/Resources/textures
     # dock icons fetched by scripts/fetch-icons.sh, when present
     COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/assets/icons
             -DDST=$<TARGET_BUNDLE_CONTENT_DIR:FilamentDesktop>/Resources/icons

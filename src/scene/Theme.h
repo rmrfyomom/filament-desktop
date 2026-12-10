@@ -19,6 +19,7 @@ struct Theme {
     float3 skyZenith;
     float3 skyMid;            // between horizon and zenith, keeps the gradient from going grey
     float3 skyHorizon;
+    float2 horizonBand;       // where the horizon colour gives way to the middle one (sky "t")
     float3 groundBounce;
     float3 sunColor;
     float sunIntensity;       // directional light, relative units (camera exposure = 1)
@@ -26,16 +27,33 @@ struct Theme {
     float3 sunDirection;      // direction the light travels
     float3 fogColor;
     float fogOpacity;         // maximum fog opacity
+    float fogDensity;         // multiplier on the base fog density
+    bool fogOnSky = true;     // false: the fog stops short of the sky (keeps a night sky dark)
     float softboxIntensity;   // studio panels baked into the reflection map
     float3 hazeColor;         // glow on the horizon ahead of the viewer
     float hazeStrength;
     bool retroSun = false;    // striped sunset disc on the horizon (dark theme)
     float3 sunTop, sunBottom; // its gradient (linear, HDR multiplier applied separately)
     float sunGlow;
+    float sunRadius;          // angular, radians-ish (tangent units)
+    float sunElevation;
+    float stars;              // brightness of the star field (0 = none)
+    bool underwater = false;  // the sky is seen from under the water surface (light theme)
+    float viewPitch = 0.0f;   // the landscape is seen looking up by this much (radians)
+    float3 sunSpot{ 0.0f };   // where the sun is seen (towards it; 0 = along the light)
 
     // Background landscape
     float3 duneLow, duneHigh;
-    float4 shapeColors[6];    // rgb + roughness
+    float sandAmount;         // sand texture on the ground (sea floor) ...
+    float3 sandFar;           // ... turning this blue in the distance
+    float caustics;           // sunlight caustics on the ground (sea floor)
+    float3 causticColor;
+    float gridAmount;         // ground grid (0 = none)
+    float roadSpeed;          // ground scroll speed, as if driving (0 = still)
+    float3 mountainFill, mountainEdge;
+    float mountainGlow;       // 0 = no mountains
+    float3 bubbleTint;
+    int bubbles;              // rising air bubbles (0 = none)
 
     // Chrome (top bar, dock)
     float3 frostTint;
@@ -83,34 +101,50 @@ inline float3 hex(unsigned rgb) {
 inline Theme Theme::light() {
     Theme t;
     t.kind = Kind::Light;
-    // White takes most of the picture; it grades up into a clear cyan day sky.
-    t.skyZenith = hex(0x1fa3f0);
-    t.skyMid = hex(0x8fd6ff);
-    t.skyHorizon = hex(0xffffff);
-    t.groundBounce = hex(0xf4f8fb);
-    t.sunColor = hex(0xfff1df);
-    t.sunIntensity = 2.0f;
-    t.iblIntensity = 0.62f;
-    t.sunDirection = normalize(float3{ 0.55f, -0.62f, -0.56f });
-    t.fogColor = hex(0xf7fbff);
-    t.fogOpacity = 0.55f;
-    t.hazeColor = float3{ 1.0f, 0.98f, 0.95f };
-    t.hazeStrength = 1.0f;
+    // Under water on a sunny day (Frutiger Aero): bright, sunlit water above fading to deeper
+    // blue towards the horizon, a sandy floor with dancing caustics, air bubbles rising.
+    t.underwater = true;
+    t.viewPitch = 0.09f;              // looking up a little, towards the light
+    t.sunSpot = normalize(float3{ 0.0f, 0.42f, -1.0f });   // just above the top edge, behind the surface
+    t.skyZenith = hex(0x8fdcec);      // the sunlit surface overhead ...
+    t.skyMid = hex(0x2296b6);         // ... clear teal-cyan water ...
+    t.skyHorizon = hex(0x0f6688);     // ... deepening into blue-teal murk ahead
+    t.horizonBand = { 0.0f, 0.6f };
+    t.groundBounce = hex(0xe2cf9f);
+    t.sunColor = hex(0xfff4dc);
+    t.sunIntensity = 1.15f;
+    t.iblIntensity = 0.55f;
+    t.sunDirection = normalize(float3{ 0.0f, -0.6f, 0.8f });   // overhead, slightly ahead: rays fan down into view
+    t.fogColor = hex(0x16789a);
+    t.fogOpacity = 0.75f;
+    t.fogDensity = 1.5f;
+    t.fogOnSky = false;
     t.softboxIntensity = 20.0f;
+    t.hazeColor = hex(0xc8f6ff);      // (also the colour of the light rays)
+    t.hazeStrength = 0.08f;
+    t.sunGlow = 0.0f;
+    t.sunRadius = 0.0f;
+    t.sunElevation = 0.0f;
+    t.stars = 0.0f;
 
-    t.duneLow = hex(0xf6f9fc);
-    t.duneHigh = hex(0xffffff);
+    t.duneLow = hex(0xb3a88f);        // pale sand, cooled a little by the water
+    t.duneHigh = hex(0xcfc6ae);
+    t.caustics = 1.2f;
+    t.sandAmount = 1.0f;
+    t.sandFar = hex(0x2f9fb4);
+    t.causticColor = hex(0xe6fbff);
+    t.gridAmount = 0.0f;
+    t.roadSpeed = 0.0f;
+    t.mountainFill = float3(0.0f);
+    t.mountainEdge = float3(0.0f);
+    t.mountainGlow = 0.0f;
+    t.bubbleTint = float3(1.0f);
+    t.bubbles = 26;
     t.gridColor = hex(0x8fcff5);
     t.gridNearColor = t.gridColor;
     t.gridGlow = 0.0f;
-    t.groundSheen = 0.18f;
-    t.groundNear = hex(0x5eb4ee);
-    t.shapeColors[0] = { hex(0xff9eb5), 0.25f };   // rose
-    t.shapeColors[1] = { hex(0x9fd8ff), 0.15f };   // sky
-    t.shapeColors[2] = { hex(0xb9a6ff), 0.3f };    // lilac
-    t.shapeColors[3] = { hex(0xffd48a), 0.2f };    // butter
-    t.shapeColors[4] = { hex(0x9ff0d0), 0.25f };   // mint
-    t.shapeColors[5] = { hex(0xfffaf5), 0.1f };    // pearl
+    t.groundSheen = 0.0f;
+    t.groundNear = hex(0xbdb39a);
 
     t.frostTint = hex(0xfbf8ff);
     t.frostRoughness = 0.42f;
@@ -145,36 +179,47 @@ inline Theme Theme::light() {
 inline Theme Theme::dark() {
     Theme t = light();
     t.kind = Kind::Dark;
-    t.skyZenith = hex(0x000000);
-    t.skyMid = hex(0x1a0633);
-    t.skyHorizon = hex(0x8a1a6e);
+    t.underwater = false;
+    t.viewPitch = 0.0f;
+    t.skyZenith = hex(0x040824);      // deep navy, full of stars
+    t.skyMid = hex(0x16145e);         // indigo
+    t.skyHorizon = hex(0xff1fb8);     // a thin hot-magenta band on the horizon
+    t.horizonBand = { 0.0f, 0.22f };
     t.groundBounce = hex(0x000000);
-    t.sunColor = hex(0xff7ab0);
-    t.sunIntensity = 1.2f;
+    t.sunColor = hex(0xb05cff);
+    t.sunIntensity = 0.8f;
     t.iblIntensity = 0.5f;
-    t.fogColor = hex(0x2a0838);
-    t.fogOpacity = 0.7f;
+    t.fogColor = hex(0x4a1268);
+    t.fogOpacity = 0.75f;
+    t.fogDensity = 1.0f;
+    t.fogOnSky = false;
     t.softboxIntensity = 14.0f;
-    t.hazeColor = hex(0xff2a6d);
-    t.hazeStrength = 0.6f;
+    t.hazeColor = hex(0xff2bd6);
+    t.hazeStrength = 0.07f;
     t.retroSun = true;
-    t.sunTop = hex(0xffd319);
-    t.sunBottom = hex(0xff1f8e);
+    t.sunTop = hex(0xffa51f);         // orange ...
+    t.sunBottom = hex(0xff2bd6);      // ... to hot pink
     t.sunGlow = 2.2f;
+    t.sunRadius = 0.068f;
+    t.sunElevation = 0.022f;          // sinking into the ground
+    t.stars = 1.0f;
 
-    t.duneLow = hex(0x000000);
-    t.duneHigh = hex(0x050008);
-    t.groundNear = hex(0x000000);
-    t.gridColor = hex(0xff2a6d);        // hot pink towards the sun
-    t.gridNearColor = hex(0x8b2cff);    // purple up close
-    t.gridGlow = 2.0f;
+    t.duneLow = hex(0x06051a);
+    t.duneHigh = hex(0x06051a);
+    t.groundNear = hex(0x030212);
+    t.caustics = 0.0f;
+    t.sandAmount = 0.0f;
+    t.sandFar = float3(0.0f);
+    t.gridAmount = 1.0f;
+    t.gridColor = hex(0xff3fd2);      // pink towards the horizon
+    t.gridNearColor = hex(0xa13bff);  // violet up close
+    t.gridGlow = 2.2f;
     t.groundSheen = 0.0f;
-    t.shapeColors[0] = { hex(0xff2a6d), 0.2f };   // hot pink
-    t.shapeColors[1] = { hex(0x8b2cff), 0.2f };   // purple
-    t.shapeColors[2] = { hex(0x050505), 0.05f };  // glossy black
-    t.shapeColors[3] = { hex(0xffd319), 0.2f };   // yellow
-    t.shapeColors[4] = { hex(0xff901f), 0.25f };  // orange
-    t.shapeColors[5] = { hex(0xd300c5), 0.15f };  // magenta
+    t.roadSpeed = 9.0f;
+    t.mountainFill = hex(0x0a0c30);
+    t.mountainEdge = hex(0x3d7dff);
+    t.mountainGlow = 2.0f;
+    t.bubbles = 0;
 
     t.textPrimary = { 1.0f, 1.0f, 1.0f, 1.0f };
     t.textSecondary = { 0.78f, 0.74f, 0.84f, 0.85f };

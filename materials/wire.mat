@@ -1,0 +1,40 @@
+// Low-poly "neon wireframe" surface (retrowave mountains): a dark fill with glowing triangle
+// edges. Meshes are unindexed triangles whose uv0 carries barycentric coordinates
+// ((1,0), (0,1), (0,0) per triangle), so the edges are found per pixel.
+material {
+    name : Wire,
+    shadingModel : unlit,
+    blending : transparent,
+    // depth first, then colour: a fading range shows only its front faces, not its insides
+    transparency : twoPassesOneSide,
+    flipUV : false,          // uv0 holds barycentrics, not texture coordinates
+    parameters : [
+        { type : float3, name : fillColor },
+        { type : float3, name : edgeColor },
+        { type : float,  name : edgeGlow },    // emissive strength of the edges
+        { type : float,  name : edgeWidth },   // in pixels
+        { type : float2, name : fadeRange }    // camera distance: opaque .. invisible
+    ],
+    requires : [ uv0 ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        float2 uv = getUV0();
+        float3 bary = float3(uv, 1.0 - uv.x - uv.y);
+        float3 fw = max(fwidth(bary), float3(1e-5));
+        float3 d = bary / (fw * materialParams.edgeWidth);
+        float edge = 1.0 - smoothstep(0.0, 1.0, min(min(d.x, d.y), d.z));
+        // Self-lit, like the reference art: a little faceting from the flat face normal so the
+        // peaks read as solids, then glowing edges on top.
+        float3 p = getWorldPosition();
+        float3 n = normalize(cross(dFdx(p), dFdy(p)));
+        float facet = 0.55 + 0.45 * abs(n.y);
+        float3 fill = materialParams.fillColor * facet;
+        float dist = length(getWorldPosition() - getWorldCameraPosition());
+        // solid, except right where a range is recycled to the horizon: there it fades in
+        float a = 1.0 - smoothstep(materialParams.fadeRange.x, materialParams.fadeRange.y, dist);
+        material.baseColor = float4((fill + materialParams.edgeColor * edge * materialParams.edgeGlow) * a, a);
+    }
+}

@@ -270,6 +270,23 @@ public:
         }
     }
 
+    Bitmap image(std::string const& path, int maxPx) override {
+        NSImage* img = [[NSImage alloc] initWithContentsOfFile:[NSString stringWithUTF8String:path.c_str()]];
+        if (!img) return {};
+        NSBitmapImageRep* rep = nil;
+        for (NSImageRep* r in img.representations)
+            if ([r isKindOfClass:[NSBitmapImageRep class]]) { rep = (NSBitmapImageRep*)r; break; }
+        int w = rep ? int(rep.pixelsWide) : int(img.size.width), h = rep ? int(rep.pixelsHigh) : int(img.size.height);
+        if (w <= 0 || h <= 0) return {};
+        float k = std::min(1.0f, float(maxPx) / float(std::max(w, h)));
+        Canvas cv(std::max(1, int(w * k)), std::max(1, int(h * k)));
+        cv.withAppKit([&] {
+            [img drawInRect:NSMakeRect(0, 0, cv.bmp.width, cv.bmp.height) fromRect:NSZeroRect
+                  operation:NSCompositingOperationCopy fraction:1.0];
+        });
+        return cv.take();
+    }
+
     // The app's own icon, as Finder and the Dock show it.
     Bitmap installedIcon(std::string const& path, int px) {
         if (path.empty()) return {};

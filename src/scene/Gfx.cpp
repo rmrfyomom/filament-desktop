@@ -384,7 +384,7 @@ MeshData makeExtrudedSquircle(float n, int segs) {
 
 // ---- Gfx ------------------------------------------------------------------------------------
 
-static char const* kMaterialFiles[] = { "glass_cube", "sprite", "frosted", "window", "lit_color", "shadow", "terrain", "icon" };
+static char const* kMaterialFiles[] = { "glass_cube", "sprite", "frosted", "window", "lit_color", "shadow", "terrain", "icon", "wire", "bubble", "water_surface" };
 
 Gfx::Gfx(Engine& engine, Scene& scene, std::string const& resourceDir, Rasterizer& raster)
     : mEngine(engine), mScene(scene), mRaster(raster) {

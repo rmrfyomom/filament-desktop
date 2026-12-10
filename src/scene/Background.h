@@ -12,30 +12,51 @@ namespace fd {
 // shadows must be multiplied by this.
 constexpr float kDepthScale = 3.5f;
 
-// The "wallpaper": pastel dunes rolling to a hazy horizon with glossy shapes drifting above
-// them. It reacts to the pointer with a gentle parallax.
+// The "wallpaper". Each theme has its own landscape:
+//  - light: under water on a sunny day: sandy dunes with caustics, air bubbles rising;
+//  - dark: a retrowave night drive: a flat neon grid road scrolling towards the viewer
+//    forever, low-poly wireframe mountains streaming past on both sides.
+// Both react to the pointer with a gentle parallax.
 class Background {
 public:
-    void create(Gfx& gfx, Theme const& theme);
+    void create(Gfx& gfx, Theme const& theme, Bitmap const& sand);
     void setTheme(Theme const& theme);
     void update(Gfx& gfx, float t, float dt, float2 pointer /* -1..1 */, Screen const& screen);
     void destroy(Gfx& gfx);
 
 private:
-    struct Shape {
+    struct Bubble {
         Entity entity;
         filament::MaterialInstance* mi = nullptr;
-        int color = 0;      // index into Theme::shapeColors
-        enum Kind { Sphere, Torus, Cube, Pill } kind;
-        float3 base;      // root-local position
-        float3 scale;
-        float3 spinAxis;
-        float spinSpeed, bobAmp, bobFreq, phase;
+        float3 pos;             // root-local
+        float radius, speed, wobble, phase;
+        float ground;           // sand height it starts from
     };
+    struct Mountain {
+        Entity entity;
+        float3 base;            // root-local; z advances with the road
+    };
+    Gfx* mGfx = nullptr;
     Entity mRoot;
-    Mesh mTerrain;
-    filament::MaterialInstance* mTerrainMi = nullptr;
-    std::vector<Shape> mShapes;
+    // light: sea floor + bubbles
+    Entity mSeaGroup;
+    Mesh mDunes;
+    filament::MaterialInstance* mDunesMi = nullptr;
+    filament::Texture* mSandTex = nullptr;
+    std::vector<Bubble> mBubbles;
+    Mesh mSurface;
+    filament::MaterialInstance* mSurfaceMi = nullptr;
+    // dark: road + mountains
+    Entity mRoadGroup;
+    Mesh mRoad;
+    filament::MaterialInstance* mRoadMi = nullptr;
+    std::vector<Mesh> mMountainMeshes;
+    filament::MaterialInstance* mMountainMi = nullptr;
+    std::vector<Mountain> mMountains;
+    float mRoadOffset = 0.0f;
+    float mRoadSpeed = 0.0f;
+    float mPitch = 0.0f;
+    bool mSea = true;
     float2 mParallax{ 0.0f };
 };
 

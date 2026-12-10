@@ -1,0 +1,52 @@
+// Air bubble under water. Like the dock's liquid glass, but an air lens: clear all the way
+// through (nothing inside), with the normal rolled outward over almost the whole bubble so
+// the water and sand behind it bend strongly, most of all towards the rim. On top: a crisp
+// bright rim, faint soap-film colours and sharp glints of the light above.
+material {
+    name : Bubble,
+    shadingModel : lit,
+    blending : opaque,
+    refractionMode : screenspace,
+    refractionType : solid,
+    specularAmbientOcclusion : none,
+    parameters : [
+        { type : float3, name : tint },
+        { type : float,  name : thickness },   // world units, ~ diameter
+        { type : float,  name : bend },        // strength of the lens distortion
+        { type : float,  name : opacity }      // rim / glints fade (spawning / despawning)
+    ],
+    requires : [ tangents ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        mat3 tbn = getWorldTangentFrame();
+        float3 N0 = tbn[2];
+        float3 V = getWorldViewVector();
+        float nv = saturate(dot(N0, V));
+        // lateral part of the normal (pointing out from the bubble's centre on screen),
+        // exaggerated from just off-centre all the way to the rim
+        float3 side = N0 - V * nv;
+        float band = smoothstep(0.02, 0.9, 1.0 - nv);
+        float3 Nw = normalize(N0 + side * band * materialParams.bend);
+        material.normal = normalize(float3(dot(tbn[0], Nw), dot(tbn[1], Nw), dot(tbn[2], Nw)));
+        prepareMaterial(material);
+
+        float NoV = saturate(dot(N0, V));
+        float f = pow(1.0 - NoV, 3.0);
+        float rim = smoothstep(0.6, 1.0, 1.0 - NoV);
+        float3 irid = 0.5 + 0.5 * cos(6.2831 * (f * 1.3 + float3(0.0, 0.33, 0.67)));
+        float3 c = mix(materialParams.tint, irid, 0.12);
+        float g1 = pow(saturate(dot(N0, normalize(float3(-0.45, 0.6, 0.66)))), 60.0);
+        float g2 = pow(saturate(dot(N0, normalize(float3(0.5, -0.55, 0.67)))), 12.0) * 0.25;
+
+        material.baseColor = float4(materialParams.tint, 1.0);
+        material.roughness = 0.0;
+        material.metallic = 0.0;
+        material.reflectance = 0.5;
+        material.transmission = 1.0;
+        material.thickness = materialParams.thickness;
+        material.ior = 1.33;
+        material.emissive = float4((c * (f * 0.35 + rim * rim * 0.5) + float3(g1 + g2) * 1.5) * materialParams.opacity, 0.0);
+    }
+}

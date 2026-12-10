@@ -15,7 +15,9 @@
 #include <utils/EntityManager.h>
 
 #include <atomic>
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -93,7 +95,7 @@ bool Shell::init(SDL_Window* window, void* nativeLayer, ShellOptions const& opti
     mEnv.create(*mGfx, mTheme);
     mScene->setIndirectLight(mEnv.indirectLight());
     mScene->setSkybox(mEnv.skybox());
-    mBackground.create(*mGfx, mTheme);
+    mBackground.create(*mGfx, mTheme, mRaster->image(resources + "/textures/sand.jpg", 1024));
     mDock.create(*mGfx, mTheme, mApps, mScreen);
     mTopBar.create(*mGfx, mTheme, mScreen);
     mWindows.create(*mGfx, mTheme, mBackend.get());
@@ -111,10 +113,12 @@ void Shell::applyFog() {
     View::FogOptions fog;
     fog.enabled = true;
     fog.distance = 45.0f * kDepthScale;
-    fog.density = 0.008f / kDepthScale;
+    fog.density = 0.008f / kDepthScale * mTheme.fogDensity;
     fog.height = -6.0f * kDepthScale;
     fog.heightFalloff = 0.06f / kDepthScale;
     fog.maximumOpacity = mTheme.fogOpacity;
+    // the skybox is drawn at the far plane (700K): stop the fog just before it, past all scenery
+    fog.cutOffDistance = mTheme.fogOnSky ? std::numeric_limits<float>::infinity() : 600.0f * kDepthScale;
     fog.color = { mTheme.fogColor.x, mTheme.fogColor.y, mTheme.fogColor.z };
     mView->setFogOptions(fog);
 }
@@ -530,6 +534,8 @@ void Shell::buildAutoplay() {
         Rect r = mWm.find(mWm.focused())->rect;
         clickAt(r.x + 18.0f + 40.0f, r.y + 16.0f);
     } });
+    // steps run in time order whatever order they were listed in
+    std::stable_sort(a.begin(), a.end(), [](auto const& x, auto const& y) { return x.at < y.at; });
 }
 
 void Shell::runAutoplay() {

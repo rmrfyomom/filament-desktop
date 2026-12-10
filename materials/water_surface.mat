@@ -1,0 +1,76 @@
+// The water surface seen from below (sea floor theme). Looking steeply up you see through it
+// into the sunlit sky (Snell's window); at shallower angles it mirrors the deeper water back
+// (total internal reflection). Over both, the same rippling caustic webs as on the sand,
+// brightest towards the sun. It fades out with distance like fog, so the light shafts
+// behind it show through further away.
+material {
+    name : WaterSurface,
+    shadingModel : unlit,
+    blending : transparent,
+    doubleSided : true,
+    parameters : [
+        { type : float3, name : windowColor },   // the sky through Snell's window
+        { type : float3, name : mirrorColor },   // reflected deep water outside it
+        { type : float3, name : glintColor },    // ripple highlights
+        { type : float3, name : toSun },         // world space
+        { type : float2, name : fadeRange },     // camera distance: full .. gone
+        { type : float,  name : time }
+    ],
+    variables : [ objPos, worldUp ]
+}
+
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        material.objPos = float4(getPosition().xyz, 0.0);
+        material.worldUp = float4(normalize(getWorldFromModelNormalMatrix() * float3(0.0, 1.0, 0.0)), 0.0);
+    }
+}
+
+fragment {
+    float causticField(float2 q, float tt) {
+        float2 p = mod(q, 6.2831853) - 250.0;
+        float2 i = p;
+        float c = 1.0;
+        const float inten = 0.005;
+        for (int n = 0; n < 4; n++) {
+            float t = tt * (1.0 - (3.5 / float(n + 1)));
+            i = p + float2(cos(t - i.x) + sin(t + i.y), sin(t - i.y) + cos(t + i.x));
+            c += 1.0 / length(float2(p.x / (sin(i.x + t) / inten), p.y / (cos(i.y + t) / inten)));
+        }
+        return c / 4.0;
+    }
+
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        float2 w = variable_objPos.xz;
+        float tt = materialParams.time * 0.45 + 11.0;
+        float c1 = causticField(w * 0.21, tt);
+        float2 wr = float2(w.x * 0.743 - w.y * 0.669, w.x * 0.669 + w.y * 0.743);
+        float c2 = causticField(wr * 0.137 + 2.3, tt * 0.87 + 3.0);
+        float c = 1.17 - pow(mix(c1, c2, 0.5), 1.4);
+        float web = clamp(pow(abs(c), 5.0), 0.0, 1.0);
+
+        float3 V = getWorldViewVector();            // towards the viewer (downwards)
+        float3 N = normalize(variable_worldUp.xyz);
+        N = dot(N, V) < 0.0 ? -N : N;               // facing the viewer
+        float NoV = saturate(dot(N, V));
+        // ripples tilt the surface: wobble the window's edge with the same field
+        float wob = (c1 - c2) * 0.25;
+        float window = smoothstep(0.58, 0.78, NoV + wob);   // Snell's window ~ 49 deg
+        float3 col = mix(materialParams.mirrorColor, materialParams.windowColor, window);
+        // highlights: brightest looking towards the sun
+        float sun = pow(saturate(dot(-V, materialParams.toSun)), 6.0);
+        col += materialParams.glintColor * web * (0.35 + 1.4 * sun + 0.6 * window);
+        // the sun behind the surface: a bright spot, broken up and shifted by the ripples
+        float3 ray = normalize(-V + float3(c1 - 0.5, 0.0, c2 - 0.5) * 0.06 + float3(web * 0.015, 0.0, 0.0));
+        float cs = saturate(dot(ray, materialParams.toSun));
+        float core = pow(cs, 375.0);
+        float glow = pow(cs, 40.0);
+        col += float3(1.0, 0.98, 0.92) * (core * 5.0 + glow * 0.8) * (0.5 + 0.9 * web);
+
+        float dist = length(getWorldPosition() - getWorldCameraPosition());
+        float a = 1.0 - smoothstep(materialParams.fadeRange.x, materialParams.fadeRange.y, dist);
+        a *= a;
+        material.baseColor = float4(col * a, a);
+    }
+}

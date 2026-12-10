@@ -37,11 +37,17 @@ float softboxMask(float3 dir, Softbox const& b) {
     return (1.0f - smoothstep(b.halfW * 0.7f, b.halfW, x)) * (1.0f - smoothstep(b.halfH * 0.7f, b.halfH, y));
 }
 
+// From a view direction to the landscape direction it shows when the viewer looks up by `a`.
+float3 pitchUp(float3 d, float a) {
+    float c = std::cos(a), s = std::sin(a);
+    return { d.x, d.y * c - d.z * s, d.y * s + d.z * c };
+}
+
 float3 skyRadiance(float3 d, Theme const& th, bool studio) {
     float3 col;
     if (d.y >= 0.0f) {
         float t = std::pow(d.y, 0.6f);
-        float a = smoothstep(0.04f, 0.4f, t), b = smoothstep(0.3f, 0.9f, t);
+        float a = smoothstep(th.horizonBand.x, th.horizonBand.y, t), b = smoothstep(0.3f, 0.9f, t);
         col = th.skyHorizon * (1.0f - a) + th.skyMid * a;
         col = col * (1.0f - b) + th.skyZenith * b;
     } else {
@@ -53,20 +59,36 @@ float3 skyRadiance(float3 d, Theme const& th, bool studio) {
     float g = std::max(dot(d, glowDir), 0.0f);
     col += th.hazeColor * th.hazeStrength * (std::pow(g, 10.0f) * 0.35f + std::pow(g, 60.0f) * 0.4f);
 
+    if (th.underwater && d.y > 0.0f) {
+        // Looking up from under the water: the sunlit surface (Snell's window) and shafts of
+        // light fanning down from the sun's refracted position.
+        float3 toSun = length(th.sunSpot) > 0.0f ? th.sunSpot : normalize(-th.sunDirection);
+        float cs = dot(d, toSun);
+
+        col += th.sunColor * (std::pow(std::max(cs, 0.0f), 200.0f) * 2.0f +   // the sun ...
+                              std::pow(std::max(cs, 0.0f), 60.0f) * 0.12f);      // ... and its glare
+        float3 ax = normalize(cross(toSun, float3{ 0, 0, 1 }));
+        float3 ay = cross(toSun, ax);
+        float ang = std::atan2(dot(d, ay), dot(d, ax));
+        float rays = std::pow(0.5f + 0.5f * std::sin(ang * 19.0f + std::sin(ang * 7.0f) * 1.7f), 6.0f) * 0.6f +
+                     std::pow(0.5f + 0.5f * std::sin(ang * 31.0f + 1.3f), 10.0f) * 0.4f;
+        float within = smoothstep(-0.1f, 0.5f, cs) * (1.0f - smoothstep(0.92f, 0.995f, cs));
+        col += th.hazeColor * rays * within * 0.3f * smoothstep(0.0f, 0.25f, d.y);
+    }
+
     if (th.retroSun) {
-        // Retrowave sunset: a big disc sitting on the horizon, yellow at the top fading to
-        // hot pink, with horizontal cuts across its lower half that get wider towards the
-        // bottom. The dunes hide its base.
-        float3 sd = normalize(float3{ 0.0f, 0.09f, -1.0f });
+        // Retrowave sun: a disc just above the horizon, orange at the top fading to hot pink,
+        // with horizontal cuts across its lower half that get wider towards the bottom.
+        float3 sd = normalize(float3{ 0.0f, th.sunElevation, -1.0f });
         float3 right = normalize(cross(float3{ 0, 1, 0 }, sd));
         float3 upv = cross(sd, right);
         float c = dot(d, sd);
         if (c > 0.0f) {
-            const float R = 0.17f;
+            const float R = th.sunRadius;
             float px = dot(d, right) / c / R, py = dot(d, upv) / c / R;
             float r = std::sqrt(px * px + py * py);
             // edges softened over ~2 texels of the sky texture so they stay smooth when magnified
-            const float aa = 0.05f;
+            const float aa = 0.004f / R;
             float inside = 1.0f - smoothstep(1.0f - aa, 1.0f, r);
             if (py < 0.2f) {
                 float f = (0.2f - py) * 6.0f;
@@ -78,7 +100,7 @@ float3 skyRadiance(float3 d, Theme const& th, bool studio) {
             float3 sc = th.sunBottom * (1.0f - k) + th.sunTop * k;
             // soft halo
             // soft halo, continuous under the disc's edge so there's no dark seam
-            float halo = std::exp(-std::max(r - 1.0f, 0.0f) * 3.0f);
+            float halo = std::exp(-std::max(r - 1.0f, 0.0f) * 1.2f);
             col += th.sunBottom * halo * 0.35f * (1.0f - inside);
             // in the reflection map the sun is toned down: mirrored in a glass cube at full
             // strength it would flood the icon behind it
@@ -101,6 +123,28 @@ float3 skyRadiance(float3 d, Theme const& th, bool studio) {
     return col;
 }
 
+// Star field: at most one star per 3x3 texel cell, a small gaussian dot so it survives the
+// downsampling into the cubemap. Fewer per row towards the poles (equirect stretching) and
+// fading out into the horizon glow.
+float3 starAt(int x, int y, float3 d, Theme const& th) {
+    auto hash = [](uint32_t a, uint32_t b) {
+        uint32_t h = a * 374761393u + b * 668265263u;
+        h = (h ^ (h >> 13)) * 1274126177u;
+        return float((h ^ (h >> 16)) & 0xffffff) / float(0xffffff);
+    };
+    int cx = x / 3, cy = y / 3;
+    float p = hash(uint32_t(cx), uint32_t(cy));
+    float sinTheta = std::sqrt(std::max(0.0f, 1.0f - d.y * d.y));
+    if (p > 0.035f * sinTheta) return float3(0.0f);
+    float b = hash(uint32_t(cx) + 17u, uint32_t(cy) + 31u);
+    float ox = hash(uint32_t(cx) + 5u, uint32_t(cy)) * 2.0f, oy = hash(uint32_t(cx), uint32_t(cy) + 9u) * 2.0f;
+    float dx = float(x - cx * 3) + 0.5f - (0.5f + ox), dy = float(y - cy * 3) + 0.5f - (0.5f + oy);
+    float g = std::exp(-(dx * dx + dy * dy) * 2.0f);
+    float bright = (0.25f + 1.3f * b * b * b * b) * th.stars * smoothstep(0.03f, 0.3f, d.y);
+    float3 tint = b > 0.85f ? float3{ 1.0f, 0.8f, 0.95f } : float3{ 0.85f, 0.9f, 1.0f };
+    return tint * (g * bright);
+}
+
 Texture* makeEquirect(Engine& engine, Theme const& th, bool studio, int w, float gain = 1.0f) {
     int h = w / 2;
     size_t n = size_t(w) * h;
@@ -110,7 +154,9 @@ Texture* makeEquirect(Engine& engine, Theme const& th, bool studio, int w, float
         for (int x = 0; x < w; ++x) {
             float phi = (x + 0.5f) / w * 2.0f * kPi;
             float3 d{ std::sin(theta) * std::sin(phi), std::cos(theta), -std::sin(theta) * std::cos(phi) };
+            d = pitchUp(d, th.viewPitch);   // the camera looks up: show the sky that's above
             float3 c = skyRadiance(d, th, studio) * gain;
+            if (!studio && th.stars > 0.0f && w >= 1024 && d.y > 0.01f) c += starAt(x, y, d, th) * gain;
             data[size_t(y) * w + x] = half4(c.x, c.y, c.z, 1.0f);
         }
     }
@@ -188,7 +234,7 @@ void Environment::create(Gfx& gfx, Theme const& th) {
     LightManager::Builder(LightManager::Type::SUN)
         .color({ th.sunColor.x, th.sunColor.y, th.sunColor.z })
         .intensity(th.sunIntensity)
-        .direction(th.sunDirection)
+        .direction(pitchUp(th.sunDirection, -th.viewPitch))   // into view space, like the sky
         .sunAngularRadius(2.2f)
         .castShadows(true)
         .shadowOptions(so)

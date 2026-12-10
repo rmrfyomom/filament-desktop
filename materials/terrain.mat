@@ -1,5 +1,6 @@
-// Rolling dunes in the background: colour graded by height, soft sheen, and thin cell
-// lines (a ground grid) draped over them.
+// Ground of both landscapes: colour graded by height and distance, plus optional
+//  - grid lines (retrowave road: neon, scrolling towards the viewer as if driving), and
+//  - animated sunlight caustics (sandy sea floor).
 material {
     name : Terrain,
     shadingModel : lit,
@@ -12,6 +13,16 @@ material {
         { type : float,  name : gridGlow },       // emissive strength of the lines
         { type : float,  name : sheen },
         { type : float,  name : gridCell },     // world units between lines
+        { type : sampler2d, name : sandTex },   // ground texture (sea floor)
+        { type : float,  name : sandAmount },   // 0 = plain colours
+        { type : float,  name : sandScale },    // world units per texture tile
+        { type : float3, name : sandFar },      // the colour the sand turns into far away
+        { type : float2, name : sandFade },     // objPos.z: fully far-colour .. fully sand
+        { type : float,  name : gridAmount },   // 0 = no grid
+        { type : float2, name : gridOffset },   // scroll (world units)
+        { type : float,  name : caustics },     // strength of the caustic light
+        { type : float3, name : causticColor },
+        { type : float,  name : time },
         { type : float3, name : nearColor },    // tint close to the viewer (bottom of screen)
         { type : float2, name : nearRange }     // z where the tint starts .. is full
     ],
@@ -26,6 +37,20 @@ vertex {
 }
 
 fragment {
+    // Iterated "tileable water caustic" (the pre-sharpening field), period 2*pi in p.
+    float causticField(float2 q, float tt) {
+        float2 p = mod(q, 6.2831853) - 250.0;
+        float2 i = p;
+        float c = 1.0;
+        const float inten = 0.005;
+        for (int n = 0; n < 4; n++) {
+            float t = tt * (1.0 - (3.5 / float(n + 1)));
+            i = p + float2(cos(t - i.x) + sin(t + i.y), sin(t - i.y) + cos(t + i.x));
+            c += 1.0 / length(float2(p.x / (sin(i.x + t) / inten), p.y / (cos(i.y + t) / inten)));
+        }
+        return c / 4.0;
+    }
+
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
         float t = smoothstep(materialParams.heightRange.x, materialParams.heightRange.y, variable_objPos.y);
@@ -33,17 +58,54 @@ fragment {
         // white towards the horizon, blue as the ground comes close (under the dock)
         float near = smoothstep(materialParams.nearRange.x, materialParams.nearRange.y, variable_objPos.z);
         col = mix(col, materialParams.nearColor, near);
+        if (materialParams.sandAmount > 0.0) {
+            // two scales, one rotated, so the tiling doesn't show; mirrored repeat hides seams
+            float2 uv = variable_objPos.xz / materialParams.sandScale;
+            float2 uv2 = float2(uv.x * 0.8 - uv.y * 0.6, uv.x * 0.6 + uv.y * 0.8) * 0.37 + 0.31;
+            float3 sand = mix(texture(materialParams_sandTex, uv).rgb, texture(materialParams_sandTex, uv2).rgb, 0.4);
+            // the photo is soft: bring the grain out
+            float3 avg = textureLod(materialParams_sandTex, float2(0.5), 12.0).rgb;
+            sand = max(avg + (sand - avg) * 2.2, float3(0.0));
+            // far away: the same grain, tinted by the water
+            float lum = dot(sand, float3(0.2126, 0.7152, 0.0722));
+            float3 far = materialParams.sandFar * (lum / 0.62);
+            float k = smoothstep(materialParams.sandFade.x, materialParams.sandFade.y, variable_objPos.z);
+            col = mix(col, mix(far, sand, k * k), materialParams.sandAmount);
+        }
         // anti-aliased grid lines about one pixel wide, fading out where cells get too small
-        float2 g = variable_objPos.xz / materialParams.gridCell;
+        float2 g = (variable_objPos.xz + materialParams.gridOffset) / materialParams.gridCell;
         float2 fw = max(fwidth(g), float2(1e-4));
         float2 d = abs(fract(g - 0.5) - 0.5) / fw;
         float line = 1.0 - min(min(d.x, d.y), 1.0);
         line *= 1.0 - smoothstep(0.15, 0.45, max(fw.x, fw.y));
+        line *= materialParams.gridAmount;
         float3 gridCol = mix(materialParams.gridColor, materialParams.gridNearColor, near);
         col = mix(col, gridCol, line * 0.55);
         material.baseColor = float4(col, 1.0);
-        material.emissive = float4(gridCol * line * materialParams.gridGlow, 0.0);
-        material.roughness = 0.7;
+        // Caustics: the classic iterated "tileable water caustic", sharpened into bright webs
+        // of sunlight dancing over the sand.
+        float3 caus = float3(0.0);
+        if (materialParams.caustics > 0.0) {
+            // two layers of the tileable water caustic at unrelated scales and angles: their
+            // interference never visibly repeats, and the features are big, like sunlight
+            // focused by long swells overhead
+            float2 w = variable_objPos.xz;
+            float tt = materialParams.time * 0.35 + 23.0;
+            float c1 = causticField(w * 0.16, tt);
+            float2 wr = float2(w.x * 0.743 - w.y * 0.669, w.x * 0.669 + w.y * 0.743);
+            float c2 = causticField(wr * 0.103 + 1.7, tt * 0.83 + 4.0);
+            float c = mix(c1, c2, 0.5);
+            c = 1.17 - pow(c, 1.4);
+            float web = clamp(pow(abs(c), 7.0), 0.0, 1.0);
+            // broad patches of brighter and dimmer light
+            float pools = 0.55 + 0.45 * sin(w.x * 0.031 + 1.3 + sin(w.y * 0.027) * 1.5) * sin(w.y * 0.037 - 0.4);
+            // fade out with distance, where the pattern would only shimmer
+            float2 fwc = fwidth(w * 0.16);
+            float fade = 1.0 - smoothstep(0.25, 0.7, max(fwc.x, fwc.y));
+            caus = materialParams.causticColor * web * pools * materialParams.caustics * fade;
+        }
+        material.emissive = float4(gridCol * line * materialParams.gridGlow + caus, 0.0);
+        material.roughness = materialParams.caustics > 0.0 ? 0.95 : 0.7;   // sand is matte
         material.reflectance = 0.3;
         material.sheenColor = float3(materialParams.sheen);
         material.sheenRoughness = 0.5;

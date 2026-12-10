@@ -36,6 +36,9 @@ public:
     virtual Bitmap text(std::string const& utf8, TextStyle const& style, float scale) = 0;
     virtual Bitmap symbol(std::string const& name, float pointSize, int weight, RGBA color, float scale) = 0;
     virtual Bitmap appIcon(AppInfo const& app, int pixels) = 0;
+    // An image file (jpg, png, ...) decoded to RGBA, scaled down to at most maxPx on its long
+    // side. Empty if it can't be read.
+    virtual Bitmap image(std::string const& path, int maxPx) = 0;
     virtual bool writePng(std::string const& path, int w, int h, uint8_t const* rgba) = 0;
 };
 
