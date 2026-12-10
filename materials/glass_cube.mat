@@ -1,0 +1,52 @@
+// Glossy glass shell used for the dock icon cubes.
+// Rendered as two renderables sharing this material: back faces first (inner walls),
+// then the icon sprite, then front faces. Blending is premultiplied "transparent", which
+// keeps specular highlights at full strength while the body stays see-through.
+material {
+    name : GlassCube,
+    shadingModel : lit,
+    blending : transparent,
+    doubleSided : true,
+    depthWrite : false,
+    specularAmbientOcclusion : none,
+    parameters : [
+        { type : float3, name : tint },        // glass body tint (linear)
+        { type : float,  name : faceAlpha },   // opacity looking straight through a face
+        { type : float,  name : edgeAlpha },   // opacity at grazing angles / bevels
+        { type : float,  name : highlight },   // 0..1 hover/active glow
+        { type : float3, name : glowColor }
+    ],
+    variables : [ objPos ],
+    requires : [ position ]
+}
+
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        material.objPos = float4(getPosition().xyz, 0.0);
+    }
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        float NoV = clamp(abs(dot(getWorldNormalVector(), getWorldViewVector())), 0.0, 1.0);
+        float fres = pow(1.0 - NoV, 2.5);
+
+        // Faked thickness: glass looks denser along the rounded bevels and edges.
+        float3 p = abs(variable_objPos.xyz);
+        float edge = smoothstep(0.36, 0.5, max(max(min(p.x, p.y), min(p.y, p.z)), min(p.x, p.z)));
+
+        float a = mix(materialParams.faceAlpha, materialParams.edgeAlpha, clamp(fres + edge * 0.6, 0.0, 1.0));
+        a = clamp(a + materialParams.highlight * 0.08, 0.0, 1.0);
+
+        // edges read darker/denser like real thick glass; faces stay clear
+        float3 body = mix(materialParams.tint, materialParams.tint * float3(0.55, 0.62, 0.78), edge);
+        material.baseColor = float4(body * a, a);
+        material.roughness = 0.04;
+        material.metallic = 0.0;
+        material.reflectance = 0.75;
+        material.clearCoat = 1.0;
+        material.clearCoatRoughness = 0.02;
+        material.emissive = float4(materialParams.glowColor * (materialParams.highlight * (0.25 + fres) * 0.6), 0.0);
+    }
+}

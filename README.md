@@ -1,0 +1,75 @@
+# Filament Desktop
+
+A 3D desktop shell / window-manager prototype rendered with [Filament](https://github.com/google/filament).
+It is meant to become a Wayland compositor; for now it runs as a macOS app with mock windows.
+
+- **Background:** pastel dunes under a procedural sky, with glossy shapes drifting above them. The sun casts soft (PCSS) shadows and the scene has a gentle mouse parallax.
+- **Top bar:** a floating frosted-glass slab (screen-space refraction blurs the scene behind it). It holds raised workspace pills, the focused app's name and menus, and on the right search, battery, Wi-Fi, control centre and a live clock.
+- **Dock:** a thick frosted shelf of glass cubes with rounded corners (custom shader). Each app icon is a billboard inside its cube, so it always faces the camera. The dock magnifies under the pointer like macOS, shows tooltips, and marks running apps with dots.
+- **Focused app:** its cube jumps out of the dock to the bottom-left corner, grows and keeps spinning there. When focus moves on, it flies back.
+- **Windows:** 3D slabs with a title bar, traffic lights and a soft drop shadow. They grow out of their app's cube when opened, shrink back into it when closed or minimized, tilt while you drag them, and resize live without stretching their rounded corners.
+
+## Build & run
+
+Requires Xcode command line tools, CMake, Ninja and SDL3 (`brew install cmake ninja sdl3`).
+
+```sh
+./scripts/fetch-filament.sh            # once: prebuilt Filament v1.81.2 -> third_party/filament
+cmake -S . -B build -G Ninja
+cmake --build build
+open build/FilamentDesktop.app         # or run build/FilamentDesktop.app/Contents/MacOS/FilamentDesktop
+```
+
+Materials in `materials/*.mat` are compiled by `matc` during the build and copied into the bundle.
+
+## Using it
+
+| Action | How |
+| --- | --- |
+| Open an app | Click its cube in the dock |
+| New window of the focused app | Click the spinning corner cube (or its empty dock slot), or ⌘N |
+| Focus / raise | Click a window, or the app's cube |
+| Move a window | Drag its title bar (a maximized window restores while dragging) |
+| Resize | Drag any edge or corner |
+| Close / minimize / maximize | Traffic lights, or ⌘W / ⌘M / ⌘F; double-click the title bar to maximize |
+| Restore a minimized window | Click its app in the dock |
+| Switch desktop | Click a pill in the top bar, Ctrl+1…4, or Ctrl+← / → |
+| Move window to next/prev desktop | Ctrl+Shift+← / → |
+| Unfocus everything | Click the empty desktop |
+| Quit | ⌘Q |
+
+Dev flags: `--autoplay` runs a scripted demo through the real input handlers (open apps, drag, minimize, switch desktops, close, resize, maximize). `--screenshot out.png --at 2,5.5 --quit` writes PNGs of the output at those times. `--size 1280x800` sets the window size. `FD_PERF=1` prints the frame rate.
+
+## Architecture
+
+```
+src/
+  wm/          WindowManager: stacking, focus, workspaces, geometry policy. No rendering.
+  compositor/  ClientBackend interface (the Wayland seam) + MockBackend
+  scene/       Filament side: Gfx (materials, meshes, textures), Environment (IBL/sky/sun),
+               Background, Dock, TopBar, WindowLayer, Theme, Screen (points <-> world mapping)
+  platform/    Rasterizer interface (text, SF Symbols, icon art) + macOS CoreText/AppKit impl
+  app/         Shell: renderer setup, input routing / hit-testing, shortcuts, mock data
+materials/     Filament materials: glass_cube, frosted, window, sprite, shadow, lit_color, terrain
+```
+
+- **Coordinates.** The WindowManager works in logical points with a top-left origin, as a compositor does. `Screen` maps points to world space: the camera's distance is chosen so the z = 0 plane fills the output, and anything at depth z is scaled by `(D - z) / D`. Every UI element therefore keeps its exact on-screen footprint whatever its depth, and hit-testing stays in 2D.
+- **Reconciliation.** Each frame the scene reads WindowManager state and animates towards it. Windows appearing, disappearing or getting minimized all go through this one path.
+- **Glass cube draw order.** Each cube is three renderables: inner walls (front-face culled), then the icon billboard, then outer walls. Priorities 5/6/7 enforce that order. The frosted top bar and shelf use screen-space refraction; the cubes are blended, so they render after it and correctly show the shelf behind them.
+- **Theme.** Every colour and light level lives in `scene/Theme.h`. `Theme::dark()` exists as a stub; a dark mode means filling in its values and regenerating the environment.
+
+### Plugging in Wayland
+
+Implement `ClientBackend` as a `WaylandBackend`:
+
+1. **Set up the display.** Run a `wl_display` and add its event-loop fd to the frame loop. Do the event processing in `dispatch()`.
+2. **Map toplevels to windows.** On `xdg_toplevel` creation call `WindowManager::addWindow`; on destruction call `removeWindow`. Then implement `configure`, `setActivated` and `requestClose` with `xdg_toplevel.configure` and `xdg_toplevel.close`. The WindowManager already calls these through its hooks.
+3. **Show client buffers.** Import each committed buffer into a `filament::Texture`: on Linux, an `Texture::import` of a dmabuf or EGLImage, or a CPU upload for `wl_shm`. Return it from `contentTexture()`. The window material already samples it in the content area.
+4. **Route input.** `pointerMotion`, `pointerButton` and `key` are already called with surface-local coordinates. Forward them to `wl_pointer` and `wl_keyboard`.
+5. **Change the host.** On Linux, swap SDL+Metal for DRM/KMS (or a nested Wayland window) and replace `MacRasterizer` with FreeType + an icon theme.
+
+## Notes / limitations
+
+- Window content is empty on purpose: the content area shows white until a backend provides a texture.
+- Menus and status items are mock data. The battery drains slowly, then charges back up.
+- The app links Homebrew's SDL3 dylib, so the bundle is for local use and is not redistributable as is.

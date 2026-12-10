@@ -1,0 +1,28 @@
+// Soft drop shadow under floating UI: analytic blurred rounded rectangle.
+material {
+    name : SoftShadow,
+    shadingModel : unlit,
+    blending : transparent,
+    depthWrite : false,
+    parameters : [
+        { type : float2, name : quadHalf },   // half size of the quad (world units)
+        { type : float2, name : rectHalf },   // half size of the casting rectangle
+        { type : float,  name : radius },
+        { type : float,  name : blur },
+        { type : float,  name : opacity },
+        { type : float3, name : color }
+    ],
+    requires : [ uv0 ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        float2 p = (getUV0() * 2.0 - 1.0) * materialParams.quadHalf;
+        float2 q = abs(p) - materialParams.rectHalf + materialParams.radius;
+        float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - materialParams.radius;
+        float a = 1.0 - smoothstep(-materialParams.blur * 0.5, materialParams.blur, d);
+        a = a * a * materialParams.opacity;
+        material.baseColor = float4(materialParams.color * a, a);
+    }
+}

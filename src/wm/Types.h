@@ -1,0 +1,33 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace fd {
+
+using WindowId = uint32_t;
+constexpr WindowId kNoWindow = 0;
+
+// Logical points, origin top-left, y down: the coordinate space a Wayland compositor works in.
+struct Rect {
+    float x = 0, y = 0, w = 0, h = 0;
+    bool contains(float px, float py) const { return px >= x && py >= y && px < x + w && py < y + h; }
+    float cx() const { return x + w * 0.5f; }
+    float cy() const { return y + h * 0.5f; }
+    bool operator==(Rect const&) const = default;
+};
+
+enum class IconShape { RoundedSquare, Circle, Hexagon, Squircle, Diamond, Bare };
+
+// Static description of an installed application (would come from .desktop files on Linux).
+struct AppInfo {
+    std::string id;
+    std::string name;
+    std::string symbol;            // SF Symbol name used for the icon art
+    unsigned colorA = 0x5b8cff;    // icon gradient (sRGB hex)
+    unsigned colorB = 0x3a5bd9;
+    IconShape shape = IconShape::RoundedSquare;
+    float defaultW = 760, defaultH = 480;
+};
+
+} // namespace fd

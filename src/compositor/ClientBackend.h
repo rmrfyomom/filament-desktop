@@ -1,0 +1,45 @@
+#pragma once
+
+#include "wm/Types.h"
+
+#include <cstdint>
+
+namespace filament { class Texture; }
+
+namespace fd {
+
+class WindowManager;
+
+// Where client surfaces come from. Today: MockBackend (fake toplevels, no content).
+// Later: WaylandBackend, which runs a wl_display, implements wl_compositor / xdg_wm_base /
+// wl_seat, and turns xdg_toplevels into WindowManager windows. Everything above this
+// interface (window management, scene, input routing) stays the same.
+class ClientBackend {
+public:
+    virtual ~ClientBackend() = default;
+
+    // Process pending client requests. Called once per frame before the scene updates.
+    virtual void dispatch() = 0;
+
+    // Start an application. Wayland: fork/exec with WAYLAND_DISPLAY set; the window shows
+    // up asynchronously when the client commits its first xdg_toplevel buffer.
+    virtual void launch(AppInfo const& app) = 0;
+
+    // WindowManager -> client protocol events.
+    virtual void configure(WindowId id, float w, float h) = 0;   // xdg_toplevel.configure
+    virtual void setActivated(WindowId id, bool active) = 0;     // activated state
+    virtual void requestClose(WindowId id) = 0;                  // xdg_toplevel.close
+
+    // Seat events routed to the focused surface. Coordinates are surface-local points.
+    virtual void pointerEnter(WindowId id, float x, float y) {}
+    virtual void pointerMotion(WindowId id, float x, float y) {}
+    virtual void pointerButton(WindowId id, uint32_t button, bool pressed) {}
+    virtual void pointerLeave(WindowId id) {}
+    virtual void key(WindowId id, uint32_t keycode, bool pressed) {}
+
+    // GPU texture holding the window's latest committed buffer, or nullptr when the
+    // client has not drawn anything yet (the scene then shows an empty window body).
+    virtual filament::Texture* contentTexture(WindowId id) { return nullptr; }
+};
+
+} // namespace fd

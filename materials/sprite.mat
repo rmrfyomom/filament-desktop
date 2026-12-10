@@ -1,0 +1,26 @@
+// Textured, camera-facing quad (icons, text labels). Texture is premultiplied alpha.
+material {
+    name : Sprite,
+    shadingModel : unlit,
+    blending : transparent,
+    depthWrite : false,
+    doubleSided : true,
+    parameters : [
+        { type : sampler2d, name : image },
+        { type : float4, name : color },     // premultiplied multiplier
+        { type : float,  name : exposureComp } // lets icons pop above tonemapping
+    ],
+    requires : [ uv0 ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        // Bitmaps are uploaded top row first and our quads have uv (0,0) bottom-left;
+        // with Filament's texture origin this displays upright without any flip.
+        float2 uv = getUV0();
+        float4 c = texture(materialParams_image, uv) * materialParams.color;
+        c.rgb *= materialParams.exposureComp;
+        material.baseColor = c;
+    }
+}

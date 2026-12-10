@@ -1,0 +1,5 @@
+build/
+compile_commands.json
+third_party/filament/
+.DS_Store
+.cache/

@@ -1,0 +1,52 @@
+// Window slab. The front face shows a title bar and a content area; the content area
+// samples `content`, which is where a client buffer (wl_surface) will be bound later.
+material {
+    name : Window,
+    shadingModel : lit,
+    specularAmbientOcclusion : none,
+    parameters : [
+        { type : sampler2d, name : content },
+        { type : float,  name : hasContent },
+        { type : float2, name : size },           // slab width/height in world units
+        { type : float,  name : titleHeight },    // world units
+        { type : float3, name : bodyColor },
+        { type : float3, name : titleColor },
+        { type : float3, name : edgeColor },
+        { type : float,  name : focus }           // 0..1
+    ],
+    requires : [ uv0 ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        float2 uv = getUV0();
+        float3 col = materialParams.edgeColor;
+        float rough = 0.55;
+        if (uv.x >= 0.0) {
+            float2 p = uv * materialParams.size;              // world units from bottom-left
+            float fromTop = materialParams.size.y - p.y;
+            float th = materialParams.titleHeight;
+            float inTitle = 1.0 - step(th, fromTop);
+            float3 title = mix(materialParams.titleColor * 0.97, materialParams.titleColor, materialParams.focus);
+            col = mix(materialParams.bodyColor, title, inTitle);
+            // hairline under the title bar
+            float line = 1.0 - smoothstep(0.0, 0.012, abs(fromTop - th));
+            col = mix(col, col * 0.86, line);
+            if (inTitle < 0.5 && materialParams.hasContent > 0.5) {
+                float2 cuv = float2(uv.x, p.y / max(materialParams.size.y - th, 0.001));
+                float4 c = texture(materialParams_content, cuv);
+                col = mix(col, c.rgb, c.a);
+            }
+            rough = mix(0.6, 0.35, inTitle);
+        }
+        material.baseColor = float4(col, 1.0);
+        material.roughness = rough;
+        material.metallic = 0.0;
+        material.reflectance = 0.4;
+        material.clearCoat = 0.35;
+        material.clearCoatRoughness = 0.15;
+        // UI surfaces are partly self-lit so they stay crisp instead of taking the sky's tint
+        material.emissive = float4(col * 0.12, 0.0);
+    }
+}

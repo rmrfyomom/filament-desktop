@@ -1,0 +1,8 @@
+{
+  "tabs": [
+    { "name": "Editor", "command": "nvim ." },
+    { "name": "Git", "command": "lazygit" },
+    { "name": "Claude", "command": "claude" },
+    { "name": "Shell", "command": "zsh" }
+  ]
+}

@@ -1,0 +1,30 @@
+// Rolling dunes in the background: colour graded by height, soft sheen.
+material {
+    name : Terrain,
+    shadingModel : lit,
+    parameters : [
+        { type : float3, name : lowColor },
+        { type : float3, name : highColor },
+        { type : float2, name : heightRange }
+    ],
+    variables : [ objPos ],
+    requires : [ position ]
+}
+
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        material.objPos = float4(getPosition().xyz, 0.0);
+    }
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        float t = smoothstep(materialParams.heightRange.x, materialParams.heightRange.y, variable_objPos.y);
+        material.baseColor = float4(mix(materialParams.lowColor, materialParams.highColor, t), 1.0);
+        material.roughness = 0.7;
+        material.reflectance = 0.3;
+        material.sheenColor = float3(0.18);
+        material.sheenRoughness = 0.5;
+    }
+}

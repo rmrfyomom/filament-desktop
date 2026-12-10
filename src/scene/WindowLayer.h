@@ -1,0 +1,77 @@
+#pragma once
+
+#include "scene/Gfx.h"
+#include "scene/Label.h"
+#include "scene/Screen.h"
+#include "scene/Theme.h"
+#include "util/Anim.h"
+#include "wm/WindowManager.h"
+
+#include <map>
+
+namespace fd {
+
+class ClientBackend;
+class Dock;
+
+// Visual representation of every toplevel. Reconciles against the WindowManager each
+// frame: new windows grow out of their app's cube, removed ones shrink back into it,
+// minimized ones fly to the dock, and workspaces slide sideways.
+class WindowLayer {
+public:
+    enum class Part { None, Content, Title, Close, Minimize, Zoom, Edge };
+    enum Edge { Left = 1, Right = 2, Top = 4, Bottom = 8 };
+    struct Hit {
+        WindowId id = kNoWindow;
+        Part part = Part::None;
+        int edges = 0;
+    };
+    static constexpr float kTitleH = 32.0f;
+
+    void create(Gfx& gfx, Theme const& theme, ClientBackend* backend);
+    void update(Gfx& gfx, float t, float dt, WindowManager const& wm, Screen const& screen, Dock const& dock);
+    void destroy(Gfx& gfx);
+
+    Hit hitTest(float x, float y, WindowManager const& wm) const;
+    void setInteractive(WindowId id) { mInteractive = id; }   // visuals track the WM rect exactly
+    void setHover(Hit const& h) { mHover = h; }
+
+private:
+    enum class Phase { Opening, Live, Closing, Minimizing, Minimized, Restoring };
+    struct View {
+        WindowId id = kNoWindow;
+        std::string appId;
+        Entity root, slab, shadow;
+        Entity buttons[3];
+        filament::MaterialInstance* miBtn[3] = {};
+        Label glyphs[3];
+        RoundedBox box;
+        filament::MaterialInstance *miSlab = nullptr, *miShadow = nullptr;
+        Label title;
+        Spring x{ 0, 260, 30 }, y{ 0, 260, 30 }, w{ 0, 260, 30 }, h{ 0, 260, 30 };
+        Spring z{ 0, 160, 24 };
+        Spring focus{ 0, 160, 24 };
+        Spring tiltX{ 0, 120, 12 }, tiltY{ 0, 120, 12 };
+        Spring glyphAlpha{ 0, 300, 30 };
+        Phase phase = Phase::Opening;
+        float p = 0;                 // presence 0..1
+        float2 anchor{};             // where it grows from / shrinks to (screen points)
+        float lastX = 0, lastY = 0;
+        int workspace = 0;
+        bool visible = true;
+    };
+
+    View& createView(Gfx& gfx, Window const& w, Dock const& dock);
+    void destroyView(Gfx& gfx, View& v);
+    Rect visualRect(View const& v) const;
+
+    Theme mTheme;
+    ClientBackend* mBackend = nullptr;
+    std::map<WindowId, View> mViews;
+    Spring mScroll{ 0, 140, 22 };
+    WindowId mInteractive = kNoWindow;
+    Hit mHover;
+    Screen mScreen;
+};
+
+} // namespace fd

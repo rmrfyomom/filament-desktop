@@ -1,0 +1,32 @@
+// Frosted, milky glass slab (top bar, dock tray). Uses screen-space refraction so the
+// 3D background shows through blurred (roughness drives the blur level).
+material {
+    name : Frosted,
+    shadingModel : lit,
+    blending : opaque,
+    refractionMode : screenspace,
+    refractionType : solid,
+    specularAmbientOcclusion : none,
+    parameters : [
+        { type : float3, name : tint },
+        { type : float,  name : frost },        // roughness of the refraction blur
+        { type : float,  name : transmission },
+        { type : float,  name : thickness }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = float4(materialParams.tint, 1.0);
+        material.roughness = materialParams.frost;
+        material.metallic = 0.0;
+        material.reflectance = 0.5;
+        material.transmission = materialParams.transmission;
+        material.ior = 1.45;
+        material.thickness = materialParams.thickness;
+        material.absorption = float3(0.0);
+        material.clearCoat = 1.0;
+        material.clearCoatRoughness = 0.08;
+    }
+}
