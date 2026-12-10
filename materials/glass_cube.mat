@@ -23,7 +23,8 @@ material {
         { type : float3, name : glowColor },
         { type : float3, name : rimColor },
         { type : float3, name : lightDir },    // world-space direction *towards* the key light
-        { type : float,  name : edgeBend }     // strength of the liquid stretch near face borders
+        { type : float,  name : edgeBend },    // strength of the liquid stretch near face borders
+        { type : float,  name : rimThickness }  // extra lens thickness at the rim (x base)
     ],
     variables : [ objPos, axisX, axisY, axisZ ],
     requires : [ tangents ]
@@ -51,7 +52,7 @@ fragment {
         float r = pow(pow(aq.x, n) + pow(aq.y, n), 1.0 / n); // 0 centre .. 1 outline
         float2 dir = normalize(sign(q) * pow(aq, float2(n - 1.0)));
         float onCap = step(0.499, abs(variable_objPos.z));   // the sides get no extra bend
-        float band = smoothstep(0.5, 1.0, r);
+        float band = smoothstep(0.4, 1.0, r);
         float3 bendObj = float3(dir * band * band * materialParams.edgeBend * onCap, 0.0);
         float3 bendWorld = variable_axisX.xyz * bendObj.x + variable_axisY.xyz * bendObj.y
                          + variable_axisZ.xyz * bendObj.z;
@@ -74,7 +75,9 @@ fragment {
         // The sides pass light straight through (no bend), so a turned cube doesn't show a
         // ghost copy of the icon in its side wall; the lens lives on the front and back.
         material.ior = mix(1.0, materialParams.ior, onCap);
-        material.thickness = materialParams.thickness;
+        // thin in the middle (the icon stays put, no ghosting when the cube turns), thick
+        // towards the rim like a liquid-glass lens: that's where the stretch gets its pull
+        material.thickness = materialParams.thickness * (1.0 + materialParams.rimThickness * band * band * onCap);
         material.absorption = float3(0.0);
         // grazing sides are only a pixel or two wide; full mirror reflections there sparkle
         material.clearCoat = smoothstep(0.08, 0.45, dot(N, V));

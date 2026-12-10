@@ -37,7 +37,9 @@ struct Theme {
     float frostTransmission;
     float4 textPrimary;       // sRGB, used by the rasterizer
     float4 textSecondary;
+    float3 accent;                 // selection / active state colour (white in the light theme)
     float3 pillColor, pillActiveColor;
+    float4 pillActiveText;
 
     // Windows
     float3 windowBody, windowTitle, windowEdge;
@@ -94,7 +96,9 @@ inline Theme Theme::light() {
     t.textPrimary = { 0.10f, 0.10f, 0.13f, 1.0f };
     t.textSecondary = { 0.25f, 0.25f, 0.30f, 0.85f };
     t.pillColor = hex(0xf2f0f7);
-    t.pillActiveColor = hex(0x5b8cff);
+    t.accent = float3(1.0f);
+    t.pillActiveColor = t.accent;
+    t.pillActiveText = t.textPrimary;
 
     t.windowBody = hex(0xffffff);
     t.windowTitle = hex(0xe6e3ee);
@@ -106,7 +110,7 @@ inline Theme Theme::light() {
     t.glassIor = 1.33f;
     t.glassRim = float3(1.1f);
     t.shelfColor = hex(0xf3f0fa);
-    t.glassGlow = hex(0x9fc4ff);
+    t.glassGlow = t.accent;
     t.runningDot = hex(0x2b2b38);
     return t;
 }

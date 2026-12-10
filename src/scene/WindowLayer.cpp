@@ -55,12 +55,11 @@ WindowLayer::View& WindowLayer::createView(Gfx& gfx, Window const& w, Dock const
     v.shadow = gfx.createRenderable(gfx.quad, v.miShadow, { .priority = 3 }, v.root);
 
     for (int i = 0; i < 3; ++i) {
-        v.miBtn[i] = gfx.instance(Mat::LitColor);
-        v.miBtn[i]->setParameter("roughness", 0.18f);
-        v.miBtn[i]->setParameter("metallic", 0.0f);
-        v.miBtn[i]->setParameter("clearCoat", 1.0f);
-        v.miBtn[i]->setParameter("emissive", float3(0.0f));
-        v.buttons[i] = gfx.createRenderable(gfx.sphere, v.miBtn[i], {}, v.root);
+        // flat, unlit discs lying on the title bar, like macOS
+        v.miBtn[i] = gfx.instance(Mat::Sprite);
+        v.miBtn[i]->setParameter("image", gfx.circleTexture(), gfx.sampler(true));
+        v.miBtn[i]->setParameter("exposureComp", 1.0f);
+        v.buttons[i] = gfx.createRenderable(gfx.quad, v.miBtn[i], {}, v.root);
         v.glyphs[i].create(gfx, v.root);
         v.glyphs[i].setSymbol(gfx, kButtonGlyphs[i], 7.0f, 800, { 0.25f, 0.1f, 0.08f, 0.85f }, mScreen.dpr);
         v.glyphs[i].setOpacity(0.0f);
@@ -238,13 +237,13 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
         for (int i = 0; i < 3; ++i) {
             float3 col = hex(kButtonColors[i]) * f + mTheme.windowEdge * (1.0f - f);
             if (hoverGroup) col = hex(kButtonColors[i]);
-            v.miBtn[i]->setParameter("baseColor", col);
+            v.miBtn[i]->setParameter("color", float4(col, 1.0f));
             float bx = -wW * k * 0.5f + (kButtonX0 + float(i) * kButtonStep) * k;
             float rr = kButtonR * k;
-            gfx.setTransform(v.buttons[i], mat4f::translation(float3{ bx, by, frontZ }) *
-                                               mat4f::scaling(float3{ rr, rr, rr * 0.45f }));
+            gfx.setTransform(v.buttons[i], mat4f::translation(float3{ bx, by, frontZ + 0.002f }) *
+                                               mat4f::scaling(float3{ rr * 2.0f, rr * 2.0f, 1.0f }));
             v.glyphs[i].setOpacity(clamp01(v.glyphAlpha.value));
-            gfx.setTransform(v.glyphs[i].entity, v.glyphs[i].transformAt(float3{ bx, by, frontZ + rr * 0.5f + 0.002f }, k));
+            gfx.setTransform(v.glyphs[i].entity, v.glyphs[i].transformAt(float3{ bx, by, frontZ + 0.004f }, k));
         }
 
         // title

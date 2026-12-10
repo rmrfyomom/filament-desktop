@@ -121,6 +121,7 @@ public:
     bool updateTexture(filament::Texture*& tex, Bitmap const& bmp, bool mipmaps = true);
     filament::TextureSampler sampler(bool mipmaps = true) const;
     filament::Texture* whiteTexture() const { return mWhite; }
+    filament::Texture* circleTexture() const { return mCircle; }   // anti-aliased white disc
 
     // Shared meshes
     Mesh quad;          // [-0.5, 0.5]^2 in XY, facing +Z, uv (0,0) bottom-left
@@ -137,6 +138,7 @@ private:
     filament::Material* mMaterials[size_t(Mat::Count)] = {};
     std::vector<filament::MaterialInstance*> mInstances;
     filament::Texture* mWhite = nullptr;
+    filament::Texture* mCircle = nullptr;
 };
 
 MeshData makeQuad();

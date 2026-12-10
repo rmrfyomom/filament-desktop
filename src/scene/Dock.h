@@ -66,6 +66,7 @@ private:
         float curSize = 58;
         float phase = 0;
         float lookX = 0, lookY = 0;  // smoothed lean towards the pointer
+        float liquid = 0;            // 0..1 strength of the liquid edge stretch
     };
 
     float3 slotCenter(Item const& it) const;   // screen-space (x, y, z)

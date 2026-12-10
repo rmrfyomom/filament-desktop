@@ -403,6 +403,19 @@ Gfx::Gfx(Engine& engine, Scene& scene, std::string const& resourceDir, Rasterize
     w.width = w.height = 1;
     w.pixels = { 255, 255, 255, 255 };
     mWhite = createTexture(w, false);
+
+    // flat disc with a one-pixel soft edge, premultiplied
+    Bitmap disc;
+    disc.width = disc.height = 128;
+    disc.pixels.resize(128 * 128 * 4);
+    for (int y = 0; y < 128; ++y)
+        for (int x = 0; x < 128; ++x) {
+            float d = std::hypot(x + 0.5f - 64.0f, y + 0.5f - 64.0f);
+            auto a = uint8_t(std::clamp(63.0f - d, 0.0f, 1.0f) * 255.0f + 0.5f);
+            uint8_t* px = &disc.pixels[size_t(y * 128 + x) * 4];
+            px[0] = px[1] = px[2] = px[3] = a;
+        }
+    mCircle = createTexture(disc, true);
 }
 
 Gfx::~Gfx() {
@@ -414,6 +427,7 @@ Gfx::~Gfx() {
     destroy(glassCube);
     pill.destroy(mEngine);
     mEngine.destroy(mWhite);
+    mEngine.destroy(mCircle);
     for (auto* m : mMaterials) mEngine.destroy(m);
 }
 

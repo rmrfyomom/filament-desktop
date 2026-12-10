@@ -20,6 +20,8 @@ constexpr float kShelfH = 20.0f;        // shelf thickness on screen (points)
 constexpr float kShelfDepth = 1.1f;     // world units front-to-back
 constexpr float kShelfBottom = 12.0f;
 constexpr bool kShowShelf = false;
+constexpr float kLiquidBend = 1.4f;   // liquid edge stretch of the active (corner) cube
+constexpr float kLiquidRim = 2.5f;
 constexpr float kDockZ = 3.0f;
 constexpr float kCornerSize = 124.0f;
 constexpr float kCornerZ = 3.4f;
@@ -99,7 +101,8 @@ void Dock::create(Gfx& gfx, Theme const& theme, std::vector<AppInfo> const& apps
         it.miGlass->setParameter("glowColor", theme.glassGlow);
         it.miGlass->setParameter("rimColor", theme.glassRim);
         it.miGlass->setParameter("lightDir", normalize(float3{ -0.45f, 0.8f, 0.4f }));
-        it.miGlass->setParameter("edgeBend", 1.3f);
+        it.miGlass->setParameter("edgeBend", 0.0f);       // liquid stretch: only for the active
+        it.miGlass->setParameter("rimThickness", 0.0f);   // app's cube in the corner (see update)
         it.glass = gfx.createRenderable(gfx.glassCube, it.miGlass, {}, it.root);
 
         it.miDot = gfx.instance(Mat::LitColor);
@@ -243,11 +246,13 @@ void Dock::update(Gfx& gfx, float t, float dt, Screen const& screen, State const
                 it.cur = slotCenter(it);
                 it.curSize = it.sizePt;
                 // come to rest facing forward
-                float quarter = kPi * 0.5f;
+                // settle on half turns: the squircle front (or the identical back) faces
+                // the screen, never a side wall
+                float half = kPi;
                 it.spinVel = approach(it.spinVel, 0.0f, 3.0f, dt);
                 it.spin += it.spinVel * dt;
                 if (std::abs(it.spinVel) < 0.5f)
-                    it.spin = approach(it.spin, std::round(it.spin / quarter) * quarter, 5.0f, dt);
+                    it.spin = approach(it.spin, std::round(it.spin / half) * half, 5.0f, dt);
                 it.glow.target = hovered ? 1.0f : 0.0f;
                 tilt = 0.05f * std::sin(t * 0.9f + it.phase);
                 break;
@@ -304,6 +309,12 @@ void Dock::update(Gfx& gfx, float t, float dt, Screen const& screen, State const
         gfx.setTransform(it.sprite, billboard(wp, cam) * mat4f::scaling(float3{ kIconScale, kIconScale, 1.0f }));
         it.miGlass->setParameter("highlight", it.glow.value);
         it.miGlass->setParameter("thickness", size * 0.12f);
+        // Liquid stretch is off in the dock and fades in as the cube flies to the corner
+        // (and back out when it returns).
+        bool active = it.place == Place::ToCorner || it.place == Place::Corner;
+        it.liquid = approach(it.liquid, active ? 1.0f : 0.0f, 3.0f, dt);
+        it.miGlass->setParameter("edgeBend", kLiquidBend * it.liquid);
+        it.miGlass->setParameter("rimThickness", kLiquidRim * it.liquid);
 
         // running indicator on the shelf's front edge
         float dz = kDockZ + kShelfDepth * 0.5f + 0.01f;

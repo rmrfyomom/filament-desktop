@@ -132,7 +132,7 @@ void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State con
 
     // ---- left: logo, workspace pills, menus
     float x = kMargin + 16.0f;
-    mLogo.setSymbol(gfx, "sparkles", 14.0f, 600, rgba(float4{ 0.33f, 0.45f, 1.0f, 1.0f }), dpr);
+    mLogo.setSymbol(gfx, "sparkles", 14.0f, 600, rgba(float4(mTheme.accent, 1.0f)), dpr);
     placeLabel(gfx, mLogo, x + mLogo.widthPt * 0.5f, cy, labelZ, screen);
     x += mLogo.widthPt + 12.0f;
 
@@ -154,11 +154,13 @@ void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State con
         p.mi->setParameter("emissive", mTheme.pillActiveColor * (0.15f * a));
         float z = kFrontZ + 0.012f + 0.03f * a - p.press.value * 0.04f;
         float s = screen.scaleAt(z);
-        gfx.setTransform(p.entity, mat4f::translation(screen.toWorld(p.x, cy, z)) * mat4f::scaling(float3(s)));
+        // only the selected desktop has a pill behind its number; it grows in on switch
+        float grow = std::max(a, 1e-3f);
+        gfx.setTransform(p.entity, mat4f::translation(screen.toWorld(p.x, cy, z)) * mat4f::scaling(float3(s * grow)));
         TextStyle ns = primary;
         ns.size = 11.0f;
         ns.weight = active ? 700 : (occupied ? 600 : 400);
-        ns.color = active ? RGBA{ 1, 1, 1, 1 } : rgba(occupied ? mTheme.textPrimary : mTheme.textSecondary);
+        ns.color = rgba(active ? mTheme.pillActiveText : (occupied ? mTheme.textPrimary : mTheme.textSecondary));
         p.number.setText(gfx, std::to_string(i + 1), ns, dpr);
         placeLabel(gfx, p.number, p.x, cy, z + 0.055f, screen);
         x += w + 6.0f;
@@ -229,7 +231,7 @@ void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State con
     float hz = kFrontZ - 0.012f;
     float hs = screen.scaleAt(hz);
     gfx.setTransform(mHighlight, mat4f::translation(screen.toWorld(mHiX.value, cy, hz)) *
-                                     mat4f::scaling(float3{ hs, hs * std::max(ha, 0.001f), hs }));
+                                     mat4f::scaling(float3{ ha < 0.01f ? 1e-4f : hs, hs * std::max(ha, 0.001f), hs }));
 }
 
 void TopBar::press(Hit const& h) {
