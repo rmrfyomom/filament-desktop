@@ -56,7 +56,7 @@ void WindowManager::clearFocus() {
 
 void WindowManager::move(WindowId id, float x, float y) {
     Window* w = find(id);
-    if (!w) return;
+    if (!w || w->fullscreen) return;
     if (w->maximized) {
         // Dragging a maximized window restores it under the cursor, like most desktops do.
         w->maximized = false;
@@ -75,7 +75,7 @@ void WindowManager::move(WindowId id, float x, float y) {
 
 void WindowManager::resize(WindowId id, Rect r) {
     Window* w = find(id);
-    if (!w) return;
+    if (!w || w->fullscreen) return;
     r.w = std::max(r.w, w->minW);
     r.h = std::max(r.h, w->minH);
     r.y = std::max(r.y, mWorkArea.y);
@@ -99,9 +99,40 @@ void WindowManager::setMinimized(WindowId id, bool minimized) {
     bump();
 }
 
+void WindowManager::setOutput(Rect output) {
+    mOutput = output;
+    for (auto& w : mWindows) {
+        if (!w.fullscreen || w.rect == output) continue;
+        w.rect = output;
+        if (mHooks.configure) mHooks.configure(w.id, w.rect.w, w.rect.h);
+        bump();
+    }
+}
+
+void WindowManager::setFullscreen(WindowId id, bool fullscreen) {
+    Window* w = find(id);
+    if (!w || w->fullscreen == fullscreen) return;
+    if (fullscreen) {
+        w->fullscreenRestore = w->rect;
+        w->rect = mOutput;
+    } else {
+        w->rect = w->fullscreenRestore;
+    }
+    w->fullscreen = fullscreen;
+    if (mHooks.configure) mHooks.configure(id, w->rect.w, w->rect.h);
+    raise(id);
+    setFocused(id);
+    bump();
+}
+
+void WindowManager::toggleFullscreen(WindowId id) {
+    if (Window* w = find(id)) setFullscreen(id, !w->fullscreen);
+}
+
 void WindowManager::toggleMaximized(WindowId id) {
     Window* w = find(id);
     if (!w) return;
+    if (w->fullscreen) setFullscreen(id, false);
     if (!w->maximized) {
         w->restoreRect = w->rect;
         w->rect = mWorkArea;
@@ -135,6 +166,7 @@ void WindowManager::moveToWorkspace(WindowId id, int ws) {
 void WindowManager::fitToWorkArea() {
     Rect a = mWorkArea;
     for (auto& w : mWindows) {
+        if (w.fullscreen) continue;   // follows the output instead (setOutput)
         Rect r = w.maximized ? a : w.rect;
         r.w = std::min(r.w, a.w);
         r.h = std::min(r.h, a.h);

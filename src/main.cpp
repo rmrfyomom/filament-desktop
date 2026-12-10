@@ -7,13 +7,27 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <string>
 
 // Usage:
-//   FilamentDesktop [--size WxH] [--autoplay] [--screenshot out.png [--at t1,t2,...] [--quit]]
+//   FilamentDesktop [--size WxH] [--fullscreen] [--launch app[:fullscreen]]... [--autoplay]
+//                   [--screenshot out.png [--at t1,t2,...] [--quit]]
 int main(int argc, char** argv) {
+    // Filament reports failed checks as exceptions (possibly on its render thread): say why
+    // before aborting.
+    std::set_terminate([] {
+        if (auto e = std::current_exception()) {
+            try { std::rethrow_exception(e); }
+            catch (std::exception const& x) { std::fprintf(stderr, "fatal: %s\n", x.what()); }
+            catch (...) { std::fprintf(stderr, "fatal: unknown exception\n"); }
+        }
+        std::fflush(stderr);
+        std::abort();
+    });
     fd::ShellOptions options;
     int reqW = 0, reqH = 0;
+    bool hostFullscreen = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--autoplay") options.autoplay = true;
@@ -32,6 +46,8 @@ int main(int argc, char** argv) {
             }
         }
         else if (a == "--size" && i + 1 < argc) std::sscanf(argv[++i], "%dx%d", &reqW, &reqH);
+        else if (a == "--fullscreen") hostFullscreen = true;          // the desktop itself, on this Mac
+        else if (a == "--launch" && i + 1 < argc) options.launch.push_back(argv[++i]);   // app id[:fullscreen]
     }
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -49,7 +65,8 @@ int main(int argc, char** argv) {
     if (reqW > 0 && reqH > 0) { w = reqW; h = reqH; }
 
     SDL_Window* window = SDL_CreateWindow("Filament Desktop", w, h,
-                                          SDL_WINDOW_METAL | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE);
+                                          SDL_WINDOW_METAL | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE |
+                                              (hostFullscreen ? SDL_WINDOW_FULLSCREEN : 0));
     if (!window) {
         std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         return 1;

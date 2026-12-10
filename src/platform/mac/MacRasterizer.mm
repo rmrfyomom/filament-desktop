@@ -1,4 +1,5 @@
 #include "platform/Rasterizer.h"
+#include "platform/mac/MockContent.h"
 
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -268,6 +269,11 @@ public:
             }
             return cv.take();
         }
+    }
+
+    Bitmap appContent(AppContentSpec const& spec) override { return drawMockApp(spec); }
+    Bitmap titleStrip(std::string const& title, int width, int height, float scale, bool dark) override {
+        return drawTitleStrip(title, width, height, scale, dark);
     }
 
     Bitmap image(std::string const& path, int maxPx) override {

@@ -23,6 +23,8 @@ constexpr float kButtonStep = 20.0f;
 constexpr float kOpenTime = 0.5f;
 constexpr float kCloseTime = 0.38f;
 constexpr float kSourceZ = 3.0f;
+constexpr float kContentLift = 0.001f;
+constexpr float kFullscreenZ = 5.0f;     // in front of the dock and menu bar (both at 3)   // content quad, just in front of the slab's face (local)
 
 const unsigned kButtonColors[3] = { 0xff5f57, 0xfebc2e, 0x28c840 };
 const char* kButtonGlyphs[3] = { "xmark", "minus", "plus" };
@@ -41,6 +43,7 @@ void WindowLayer::setTheme(Theme const& theme) {
 void WindowLayer::create(Gfx& gfx, Theme const& theme, ClientBackend* backend) {
     mTheme = theme;
     mBackend = backend;
+    mDepthMi = gfx.instance(Mat::DepthOnly);
 }
 
 WindowLayer::View& WindowLayer::createView(Gfx& gfx, Window const& w, Dock const& dock) {
@@ -60,6 +63,22 @@ WindowLayer::View& WindowLayer::createView(Gfx& gfx, Window const& w, Dock const
     v.miSlab->setParameter("titleHeight", kTitleH * k);
     v.box.create(gfx.engine(), float2{ w.rect.w * k * 0.5f, w.rect.h * k * 0.5f }, kRadius, kThick, 10);
     v.slab = gfx.createRenderable(v.box.mesh(), v.miSlab, {}, v.root);
+    // overlay view: the slab again, depth only, so it hides other windows' content behind it ...
+    v.occluder = gfx.createRenderable(v.box.mesh(), mDepthMi, { .overlay = true }, v.root);
+    // ... and the content itself, shown once the client has drawn something
+    v.miContent = gfx.instance(Mat::Content);
+    v.miContent->setParameter("image", gfx.whiteTexture(), gfx.sampler(false));
+    v.miContent->setParameter("gain", 1.0f);
+    v.miContent->setParameter("opacity", 1.0f);
+    v.content = gfx.createRenderable(gfx.quad, v.miContent, { .culling = false, .overlay = true }, v.root);
+    gfx.setVisible(v.content, false);
+    v.miStrip = gfx.instance(Mat::Content);
+    v.miStrip->setParameter("image", gfx.whiteTexture(), gfx.sampler(false));
+    v.miStrip->setParameter("gain", 1.0f);
+    v.miStrip->setParameter("opacity", 1.0f);
+    v.miStrip->setParameter("radiusPx", 0.0f);
+    v.strip = gfx.createRenderable(gfx.quad, v.miStrip, { .priority = 6, .culling = false, .overlay = true }, v.root);
+    gfx.setVisible(v.strip, false);
 
     v.miShadow = gfx.instance(Mat::SoftShadow);
     v.shadow = gfx.createRenderable(gfx.quad, v.miShadow, { .priority = 3 }, v.root);
@@ -92,6 +111,7 @@ WindowLayer::View& WindowLayer::createView(Gfx& gfx, Window const& w, Dock const
 }
 
 void WindowLayer::destroyView(Gfx& gfx, View& v) {
+    if (v.stripTex) gfx.engine().destroy(v.stripTex);
     for (auto& g : v.glyphs) g.destroy(gfx);
     v.title.destroy(gfx);
     gfx.destroyEntity(v.root);   // slab, shadow, buttons are children
@@ -100,7 +120,10 @@ void WindowLayer::destroyView(Gfx& gfx, View& v) {
 
 Rect WindowLayer::visualRect(View const& v) const {
     float off = (float(v.workspace) - mScroll.value) * (mScreen.wPt + 80.0f);
-    return { v.x.value + off, v.y.value, v.w.value, v.h.value };
+    // whole device pixels, so a settled window's content lands exactly on the pixel grid
+    float d = std::max(mScreen.dpr, 1.0f);
+    auto snap = [d](float x) { return std::round(x * d) / d; };
+    return { snap(v.x.value + off), snap(v.y.value), snap(v.w.value), snap(v.h.value) };
 }
 
 void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, Screen const& screen, Dock const& dock) {
@@ -134,6 +157,9 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
 
     mScroll.target = float(wm.workspace());
     mScroll.update(dt);
+    mRevealSpring.target = mReveal ? 1.0f : 0.0f;
+    mRevealSpring.update(dt);
+    mRevealAmount = clamp01(mRevealSpring.value);
 
     // depth by stacking order; compress when there are many windows
     auto const& stack = wm.stack();
@@ -183,6 +209,12 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
             }
             int idx = wm.stackIndex(id);
             v.z.target = 0.25f + float(std::max(idx, 0)) * step;
+            // a dragged window is lifted towards the viewer (same footprint: it is scaled for
+            // its depth), so its tilt can't swing a corner into the windows behind it
+            if (id == mInteractive) v.z.target += 2.5f;
+            // fullscreen: in front of the dock and the menu bar, undecorated
+            if (w->fullscreen) v.z.target = kFullscreenZ;
+            v.chrome.target = w->fullscreen ? 0.0f : 1.0f;
             v.focus.target = wm.focused() == id ? 1.0f : 0.0f;
         }
         v.x.update(dt);
@@ -193,8 +225,12 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
         v.focus.update(dt);
         v.tiltX.update(dt);
         v.tiltY.update(dt);
+        v.chrome.update(dt);
+        float chrome = clamp01(v.chrome.value);
+        float th = kTitleH * chrome;   // title bar height, shrinking away into fullscreen
 
-        float wW = std::max(v.w.value, 60.0f), wH = std::max(v.h.value, 60.0f);
+        Rect vr = visualRect(v);
+        float wW = std::max(vr.w, 60.0f), wH = std::max(vr.h, 60.0f);
         v.box.resize(gfx.engine(), float2{ wW * k * 0.5f, wH * k * 0.5f });
 
         // presence easing: a swoop out of (or back into) the app's cube
@@ -207,22 +243,74 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
         float z = lerp(kSourceZ, v.z.value, ep);
         float scale = lerp(0.05f, 1.0f, e);
         float swoop = (1.0f - ep);
-        float s = screen.scaleAt(z);
+        // Scale and place the slab so that its *content plane* (the front face), not its
+        // middle, maps one point to one point: then a settled window shows the client's
+        // pixels 1:1 whatever its depth in the stack.
+        float front = kThick * 0.5f + kContentLift;
+        float s = (screen.distance - z) / (screen.distance + front);
+        float3 at = screen.toWorld(cx, cy, z + s * front);
+        at.z = z;
 
         mat4f rot = mat4f::rotation(v.tiltX.value + swoop * 0.5f, float3{ 1, 0, 0 }) *
                     mat4f::rotation(v.tiltY.value - swoop * 0.6f * (v.anchor.x < r.cx() ? 1.0f : -1.0f),
                                     float3{ 0, 1, 0 });
-        gfx.setTransform(v.root, mat4f::translation(screen.toWorld(cx, cy, z)) * rot *
-                                     mat4f::scaling(float3(s * std::max(scale, 0.001f))));
+        gfx.setTransform(v.root, mat4f::translation(at) * rot * mat4f::scaling(float3(s * std::max(scale, 0.001f))));
 
         // slab material
         float f = clamp01(v.focus.value);
         v.miSlab->setParameter("size", float2{ wW * k, wH * k });
         v.miSlab->setParameter("focus", f);
+        v.miSlab->setParameter("titleHeight", th * k);
         if (mBackend) {
-            if (Texture* tex = mBackend->contentTexture(id)) {
+            Texture* tex = mBackend->contentTexture(id);
+            if (tex && tex != v.boundTex) {
+                // the slab keeps a lit copy for the main view (what the glass cubes refract)
                 v.miSlab->setParameter("content", tex, gfx.sampler(false));
                 v.miSlab->setParameter("hasContent", 1.0f);
+                v.miContent->setParameter("image", tex, gfx.sampler(false));
+                if (!v.boundTex) gfx.setVisible(v.content, true);
+                v.boundTex = tex;
+            }
+        }
+        {   // the content quad covers the content area, below the title bar
+            float ch = std::max(wH - th, 1.0f);
+            gfx.setTransform(v.content, mat4f::translation(float3{ 0, -th * k * 0.5f, front }) *
+                                            mat4f::scaling(float3{ wW * k, ch * k, 1.0f }));
+            v.miContent->setParameter("sizePx", float2{ wW, ch } * screen.dpr);
+            v.miContent->setParameter("radiusPx", kRadius / k * screen.dpr * chrome);   // square when fullscreen
+        }
+        bool fullscreen = w && w->fullscreen;
+        if (fullscreen != v.direct) {
+            // fullscreen content (and its strip) also belong to the direct-mode layer
+            uint8_t bits = fullscreen ? kDirectLayer : 0;
+            for (Entity e : { v.content, v.strip })
+                gfx.rm().setLayerMask(gfx.rm().getInstance(e), kDirectLayer, bits);
+            v.direct = fullscreen;
+        }
+        {   // fullscreen: the title strip slides down from the top edge when asked for
+            float reveal = fullscreen ? mRevealAmount : 0.0f;
+            bool show = reveal > 0.001f;
+            if (show) {
+                int pw = int(std::lround(wW * screen.dpr));
+                bool dark = mTheme.kind == Theme::Kind::Dark;
+                std::string title = w ? w->title : v.stripTitle;
+                if (!v.stripTex || pw != v.stripW || dark != v.stripDark || title != v.stripTitle) {
+                    Bitmap b = gfx.raster().titleStrip(title, pw, int(std::lround(kTitleH * screen.dpr)), screen.dpr, dark);
+                    if (v.stripTex) gfx.engine().destroy(v.stripTex);   // not drawn yet this frame
+                    v.stripTex = gfx.createTexture(b, false);
+                    v.miStrip->setParameter("image", v.stripTex, gfx.sampler(false));
+                    v.stripW = pw;
+                    v.stripDark = dark;
+                    v.stripTitle = title;
+                }
+                float sy = wH * k * 0.5f - kTitleH * k * 0.5f + (1.0f - reveal) * kTitleH * k;
+                gfx.setTransform(v.strip, mat4f::translation(float3{ 0, sy, front }) *
+                                              mat4f::scaling(float3{ wW * k, kTitleH * k, 1.0f }));
+                v.miStrip->setParameter("sizePx", float2{ wW, kTitleH } * screen.dpr);
+            }
+            if (show != v.stripShown) {
+                gfx.setVisible(v.strip, show);
+                v.stripShown = show;
             }
         }
 
@@ -249,12 +337,12 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
         for (int i = 0; i < 3; ++i) {
             float3 col = hex(kButtonColors[i]) * f + mTheme.windowEdge * (1.0f - f);
             if (hoverGroup) col = hex(kButtonColors[i]);
-            v.miBtn[i]->setParameter("color", float4(col, 1.0f));
+            v.miBtn[i]->setParameter("color", float4(col, 1.0f) * chrome);
             float bx = -wW * k * 0.5f + (kButtonX0 + float(i) * kButtonStep) * k;
             float rr = kButtonR * k;
             gfx.setTransform(v.buttons[i], mat4f::translation(float3{ bx, by, frontZ + 0.002f }) *
                                                mat4f::scaling(float3{ rr * 2.0f, rr * 2.0f, 1.0f }));
-            v.glyphs[i].setOpacity(clamp01(v.glyphAlpha.value));
+            v.glyphs[i].setOpacity(clamp01(v.glyphAlpha.value) * chrome);
             gfx.setTransform(v.glyphs[i].entity, v.glyphs[i].transformAt(float3{ bx, by, frontZ + 0.004f }, k));
         }
 
@@ -268,6 +356,7 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
             ts.monospacedDigits = false;
             v.title.setText(gfx, w->title, ts, screen.dpr);
         }
+        v.title.setOpacity(chrome);
         gfx.setTransform(v.title.entity, v.title.transformAt(float3{ 0, by, frontZ + 0.003f }, k));
     }
     for (WindowId id : dead) {
@@ -284,6 +373,23 @@ WindowLayer::Hit WindowLayer::hitTest(float x, float y, WindowManager const& wm)
         View const& v = vi->second;
         if (v.phase == Phase::Minimized || v.phase == Phase::Minimizing || v.phase == Phase::Closing) continue;
         Rect r = visualRect(v);
+        Window const* w = wm.find(v.id);
+        if (w && w->fullscreen) {
+            // all content, except the title strip while it is revealed
+            if (x < r.x || x > r.x + r.w || y < r.y || y > r.y + r.h) continue;
+            Hit h;
+            h.id = v.id;
+            h.part = Part::Content;
+            if (revealShown() && y < r.y + kTitleH) {
+                h.part = Part::Title;
+                Part parts[3] = { Part::Close, Part::Minimize, Part::Zoom };
+                for (int i = 0; i < 3; ++i) {
+                    float bx = r.x + kButtonX0 + float(i) * kButtonStep, by = r.y + kTitleH * 0.5f;
+                    if ((x - bx) * (x - bx) + (y - by) * (y - by) < 9.0f * 9.0f) h.part = parts[i];
+                }
+            }
+            return h;
+        }
         const float grab = 6.0f, inner = 4.0f;
         if (x < r.x - grab || x > r.x + r.w + grab || y < r.y - grab || y > r.y + r.h + grab) continue;
         Hit h;
@@ -314,6 +420,21 @@ WindowLayer::Hit WindowLayer::hitTest(float x, float y, WindowManager const& wm)
         return h;
     }
     return {};
+}
+
+WindowId WindowLayer::directWindow(WindowManager const& wm) const {
+    if (std::abs(mScroll.value - mScroll.target) > 1e-3f) return kNoWindow;
+    WindowId top = wm.topmostOn(wm.workspace());
+    Window const* w = top ? wm.find(top) : nullptr;
+    if (!w || !w->fullscreen) return kNoWindow;
+    auto it = mViews.find(top);
+    if (it == mViews.end()) return kNoWindow;
+    View const& v = it->second;
+    // settled: fully open, no decorations left, at its final size and depth
+    bool settled = v.phase == Phase::Live && v.chrome.value < 0.001f && std::abs(v.z.value - v.z.target) < 0.01f &&
+                   std::abs(v.w.value - v.w.target) < 0.25f && std::abs(v.h.value - v.h.target) < 0.25f &&
+                   std::abs(v.x.value - v.x.target) < 0.25f && std::abs(v.y.value - v.y.target) < 0.25f;
+    return settled && v.boundTex ? top : kNoWindow;
 }
 
 void WindowLayer::destroy(Gfx& gfx) {

@@ -76,14 +76,28 @@ bool Shell::init(SDL_Window* window, void* nativeLayer, ShellOptions const& opti
     std::string resources = base ? base : ".";
     mRaster = createPlatformRasterizer();
     mGfx = std::make_unique<Gfx>(*mEngine, *mScene, resources, *mRaster);
+    mOverlayScene = mEngine->createScene();
+    mOverlayView = mEngine->createView();
+    mOverlayView->setScene(mOverlayScene);
+    mOverlayView->setCamera(mCamera);
+    mOverlayView->setPostProcessingEnabled(false);
+    mOverlayView->setShadowingEnabled(false);
+    mOverlayView->setBlendMode(View::BlendMode::TRANSLUCENT);
+    mGfx->setOverlayScene(mOverlayScene);
 
     if (getenv("FD_DARK")) mTheme = Theme::dark();   // start in the dark theme
     setupView();
     resize();
 
-    mBackend = std::make_unique<MockBackend>(mWm);
+    mBackend = std::make_unique<MockBackend>(mWm, *mGfx, *mRaster, resources);
+    mBackend->setPreferDark(mTheme.kind == Theme::Kind::Dark);
     mWm.setHooks({
-        .configure = [this](WindowId id, float w, float h) { mBackend->configure(id, w, h); },
+        // clients get the content area: the title bar is drawn by us (server-side decoration)
+        .configure = [this](WindowId id, float w, float h) {
+            Window const* win = mWm.find(id);
+            float title = win && win->fullscreen ? 0.0f : WindowLayer::kTitleH;   // fullscreen: no decorations
+            mBackend->configure(id, w, std::max(h - title, 1.0f));
+        },
         .activated = [this](WindowId id, bool a) { mBackend->setActivated(id, a); },
         .requestClose = [this](WindowId id) { mBackend->requestClose(id); },
     });
@@ -101,6 +115,15 @@ bool Shell::init(SDL_Window* window, void* nativeLayer, ShellOptions const& opti
     mWindows.create(*mGfx, mTheme, mBackend.get());
     updateWorkArea();
     if (options.autoplay) buildAutoplay();
+    for (std::string const& spec : options.launch) {
+        // "id" or "id:fullscreen": the second form is an app that asks for fullscreen itself
+        std::string id = spec.substr(0, spec.find(':'));
+        for (AppInfo app : mApps) {
+            if (app.id != id) continue;
+            app.fullscreen = spec.find(":fullscreen") != std::string::npos;
+            mBackend->launch(app);
+        }
+    }
 
     SDL_SystemCursor ids[] = { SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_POINTER, SDL_SYSTEM_CURSOR_EW_RESIZE,
                                SDL_SYSTEM_CURSOR_NS_RESIZE, SDL_SYSTEM_CURSOR_NWSE_RESIZE, SDL_SYSTEM_CURSOR_NESW_RESIZE,
@@ -125,6 +148,7 @@ void Shell::applyFog() {
 
 void Shell::setTheme(Theme const& theme) {
     mTheme = theme;
+    mBackend->setPreferDark(theme.kind == Theme::Kind::Dark);   // clients follow the colour scheme
     // Sky, reflections and the sun are baked from the theme: rebuild them.
     mScene->setSkybox(nullptr);
     mScene->setIndirectLight(nullptr);
@@ -199,6 +223,7 @@ void Shell::resize() {
         mPixelW = pw;
         mPixelH = ph;
         mView->setViewport({ 0, 0, uint32_t(pw), uint32_t(ph) });
+        mOverlayView->setViewport({ 0, 0, uint32_t(pw), uint32_t(ph) });
         // Full-scene supersampling on low-density displays (Retina is already dense enough).
         View::DynamicResolutionOptions dr;
         dr.enabled = dpr < 1.5f;
@@ -221,6 +246,13 @@ void Shell::updateWorkArea() {
     float top = mTopBar.bottom() + 10.0f;
     float bottom = mDock.topY() - 4.0f;
     mWm.setWorkArea({ 12.0f, top, mScreen.wPt - 24.0f, std::max(bottom - top, 200.0f) });
+    mWm.setOutput({ 0.0f, 0.0f, mScreen.wPt, mScreen.hPt });
+}
+
+bool Shell::fullscreenOnTop() const {
+    WindowId top = mWm.topmostOn(mWm.workspace());
+    Window const* w = top ? mWm.find(top) : nullptr;
+    return w && w->fullscreen;
 }
 
 // ---- input ----------------------------------------------------------------------------------
@@ -275,29 +307,36 @@ void Shell::onPointerMove(float x, float y) {
         return;
     }
 
-    mTopBar.setPointer(x, y);
+    // a fullscreen window on top: the menu bar and dock are covered; its title strip slides
+    // down when the pointer touches the top edge, and stays while the pointer is on it
+    bool fsTop = fullscreenOnTop();
+    mWindows.setReveal(fsTop && (y < 3.0f || (mWindows.revealShown() && y < WindowLayer::kTitleH + 8.0f)));
+    if (!fsTop) mTopBar.setPointer(x, y);
     WindowLayer::Hit wh = mWindows.hitTest(x, y, mWm);
-    bool overChrome = mTopBar.hitTest(x, y).kind != TopBar::Hit::None;
-    Dock::Hit dh = overChrome ? Dock::Hit{} : mDock.hitTest(x, y);
+    bool overChrome = !fsTop && mTopBar.hitTest(x, y).kind != TopBar::Hit::None;
+    Dock::Hit dh = overChrome || fsTop ? Dock::Hit{} : mDock.hitTest(x, y);
     if (!overChrome && !dh.any()) {
         mWindows.setHover(wh);
     } else {
         mWindows.setHover({});
     }
     // the dock magnifies even under windows' shadows, but not while a window is grabbed
-    mDock.setPointer(x, y);
+    if (!fsTop) mDock.setPointer(x, y);
     if (overChrome || dh.item >= 0) updateCursor({});
     else updateCursor(wh);
 
     if (wh.id != kNoWindow && wh.part == WindowLayer::Part::Content) {
-        Rect r = mWm.find(wh.id) ? mWm.find(wh.id)->rect : Rect{};
-        mBackend->pointerMotion(wh.id, x - r.x, y - r.y - WindowLayer::kTitleH);
+        Window const* w = mWm.find(wh.id);
+        Rect r = w ? w->rect : Rect{};
+        float title = w && w->fullscreen ? 0.0f : WindowLayer::kTitleH;
+        mBackend->pointerMotion(wh.id, x - r.x, y - r.y - title);
     }
 }
 
 void Shell::onPointerDown(float x, float y, int clicks) {
+    bool fsTop = fullscreenOnTop();   // menu bar and dock are covered by a fullscreen window
     // 1. menu bar
-    TopBar::Hit th = mTopBar.hitTest(x, y);
+    TopBar::Hit th = fsTop ? TopBar::Hit{} : mTopBar.hitTest(x, y);
     if (th.kind != TopBar::Hit::None) {
         mTopBar.press(th);
         if (th.kind == TopBar::Hit::Workspace) mWm.switchWorkspace(th.index);
@@ -306,8 +345,16 @@ void Shell::onPointerDown(float x, float y, int clicks) {
         return;
     }
     // 2. dock + corner cube
-    Dock::Hit dh = mDock.hitTest(x, y);
+    Dock::Hit dh = fsTop ? Dock::Hit{} : mDock.hitTest(x, y);
     if (dh.item >= 0) {
+        if (SDL_GetModState() & SDL_KMOD_ALT) {
+            // ⌥-click: start a new window of the app fullscreen, as a game would
+            AppInfo app = mApps[size_t(dh.item)];
+            app.fullscreen = true;
+            mDock.bounce(dh.item);
+            mBackend->launch(app);
+            return;
+        }
         activateApp(dh.item);
         return;
     }
@@ -320,12 +367,12 @@ void Shell::onPointerDown(float x, float y, int clicks) {
         switch (wh.part) {
             case WindowLayer::Part::Close: mWm.close(wh.id); break;
             case WindowLayer::Part::Minimize: mWm.setMinimized(wh.id, true); break;
-            case WindowLayer::Part::Zoom: mWm.toggleMaximized(wh.id); break;
+            case WindowLayer::Part::Zoom: mWm.toggleFullscreen(wh.id); break;   // green: fullscreen
             case WindowLayer::Part::Title:
                 mWm.focus(wh.id);
                 if (clicks >= 2) {
-                    mWm.toggleMaximized(wh.id);
-                } else {
+                    mWm.toggleMaximized(wh.id);   // double-click the title bar: fill the work area
+                } else if (!w->fullscreen) {
                     mDrag = Drag::Move;
                     mDragWindow = wh.id;
                     mGrabX = x - w->rect.x;
@@ -380,6 +427,8 @@ void Shell::onKey(SDL_KeyboardEvent const& k) {
         mWm.close(f);
     } else if (cmd && k.key == SDLK_M && f) {
         mWm.setMinimized(f, true);
+    } else if (cmd && ctrl && k.key == SDLK_F && f) {
+        mWm.toggleFullscreen(f);
     } else if (cmd && k.key == SDLK_F && f) {
         mWm.toggleMaximized(f);
     } else if (ctrl && (k.key == SDLK_LEFT || k.key == SDLK_RIGHT)) {
@@ -530,10 +579,21 @@ void Shell::buildAutoplay() {
         onKey(k);
         onKey(k);
     } });
+    // double-click the title bar: maximize (fill the work area)
     a.push_back({ 12.6, [=, this] {
+        Rect r = mWm.find(mWm.focused())->rect;
+        onPointerMove(r.cx(), r.y + 16.0f);
+        onPointerDown(r.cx(), r.y + 16.0f, 2);
+        onPointerUp();
+    } });
+    // green button: fullscreen; then reveal the title strip at the top edge and leave again
+    a.push_back({ 17.0, [=, this] {
         Rect r = mWm.find(mWm.focused())->rect;
         clickAt(r.x + 18.0f + 40.0f, r.y + 16.0f);
     } });
+    a.push_back({ 19.0, [=, this] { onPointerMove(mScreen.wPt * 0.5f, 1.0f); } });
+    a.push_back({ 19.4, [=, this] { onPointerMove(mScreen.wPt * 0.5f, 14.0f); } });
+    a.push_back({ 20.5, [=, this] { clickAt(18.0f + 40.0f, 16.0f); } });
     // steps run in time order whatever order they were listed in
     std::stable_sort(a.begin(), a.end(), [](auto const& x, auto const& y) { return x.at < y.at; });
 }
@@ -547,14 +607,27 @@ void Shell::frame(float dt) {
     // light perf log for development (FD_PERF=1)
     mPerfTime += dt;
     if (mPerfTime >= 5.0 && getenv("FD_PERF")) {
-        std::printf("perf: %.1f fps (%.2f ms/frame)\n", mPerfFrames / mPerfTime, mPerfTime * 1000.0 / mPerfFrames);
+        std::printf("perf: %.1f fps (%.2f ms/frame), GPU %.2f ms/frame, %d%% direct\n", mPerfFrames / mPerfTime,
+                    mPerfTime * 1000.0 / mPerfFrames, mPerfGpuFrames ? mPerfGpuMs / mPerfGpuFrames : 0.0,
+                    mPerfFrames ? 100 * mPerfDirectFrames / mPerfFrames : 0);
+        std::fflush(stdout);
+        mPerfGpuMs = 0;
+        mPerfGpuFrames = mPerfDirectFrames = 0;
         mPerfTime = 0;
         mPerfFrames = 0;
     } else if (mPerfTime >= 5.0) {
         mPerfTime = 0;
         mPerfFrames = 0;
     }
+    if (getenv("FD_PERF")) {
+        auto info = mRenderer->getFrameInfoHistory(1);
+        if (!info.empty() && info[0].gpuFrameDuration > 0) {
+            mPerfGpuMs += double(info[0].gpuFrameDuration) * 1e-6;
+            ++mPerfGpuFrames;
+        }
+    }
     if (mOptions.autoplay) runAutoplay();
+    mBackend->setOutputScale(mScreen.dpr);
     mBackend->dispatch();
     if (!mUiScale.settled(1e-4f)) {
         mUiScale.update(dt);
@@ -574,10 +647,13 @@ void Shell::frame(float dt) {
     }
 
     float t = float(mTime);
+    // Direct mode (decided from last frame's settled state): a fullscreen window covers the
+    // output, so the desktop behind it is neither animated nor drawn.
+    mDirect = mWindows.directWindow(mWm) != kNoWindow;
     Dock::State ds;
     for (WindowId id : mWm.stack()) ds.running.insert(mWm.find(id)->appId);
     ds.focusedApp = mWm.focusedApp();
-    mDock.update(*mGfx, t, dt, mScreen, ds);
+    if (!mDirect) mDock.update(*mGfx, t, dt, mScreen, ds);
 
     TopBar::State ts;
     ts.workspace = mWm.workspace();
@@ -587,17 +663,27 @@ void Shell::frame(float dt) {
     ts.clock = clockString();
     ts.battery = mBattery;
     ts.charging = mCharging;
-    mTopBar.update(*mGfx, t, dt, mScreen, ts);
+    if (!mDirect) mTopBar.update(*mGfx, t, dt, mScreen, ts);
 
     mWindows.update(*mGfx, t, dt, mWm, mScreen, mDock);
 
     float2 p{ 0.0f };
     if (mPointerX >= 0) p = { mPointerX / mScreen.wPt * 2.0f - 1.0f, mPointerY / mScreen.hPt * 2.0f - 1.0f };
-    mBackground.update(*mGfx, t, dt, p, mScreen);
+    if (!mDirect) mBackground.update(*mGfx, t, dt, p, mScreen);
 
     if (mRenderer->beginFrame(mSwapChain)) {
         ++mPerfFrames;
-        mRenderer->render(mView);
+        if (mDirect) {
+            // only the fullscreen window: the overlay view alone, opaque, its layer only
+            mOverlayView->setBlendMode(View::BlendMode::OPAQUE);
+            mOverlayView->setVisibleLayers(0xff, WindowLayer::kDirectLayer);
+            ++mPerfDirectFrames;
+        } else {
+            mRenderer->render(mView);
+            mOverlayView->setBlendMode(View::BlendMode::TRANSLUCENT);
+            mOverlayView->setVisibleLayers(0xff, 0x1 | WindowLayer::kDirectLayer);
+        }
+        mRenderer->render(mOverlayView);
         captureIfRequested();
         mRenderer->endFrame();
     }
@@ -649,6 +735,7 @@ void Shell::shutdown() {
     if (!mEngine) return;
     mEngine->flushAndWait();
     mWindows.destroy(*mGfx);
+    mBackend.reset();   // frees client textures: before Gfx and the engine go
     mDock.destroy(*mGfx);
     mTopBar.destroy(*mGfx);
     mBackground.destroy(*mGfx);
@@ -660,6 +747,8 @@ void Shell::shutdown() {
     mEngine->destroyCameraComponent(mCameraEntity);
     utils::EntityManager::get().destroy(mCameraEntity);
     mEngine->destroy(mView);
+    mEngine->destroy(mOverlayView);
+    mEngine->destroy(mOverlayScene);
     mEngine->destroy(mScene);
     mEngine->destroy(mRenderer);
     mEngine->destroy(mSwapChain);

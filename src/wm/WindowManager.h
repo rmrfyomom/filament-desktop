@@ -16,9 +16,11 @@ struct Window {
     std::string title;
     Rect rect;                 // current geometry (logical points)
     Rect restoreRect;          // geometry before maximize
+    Rect fullscreenRestore;    // geometry before fullscreen
     int workspace = 0;
     bool minimized = false;
     bool maximized = false;
+    bool fullscreen = false;   // covers the whole output, no decorations
     float minW = 320, minH = 200;
 };
 
@@ -38,6 +40,7 @@ public:
     void setHooks(Hooks h) { mHooks = std::move(h); }
 
     void setWorkArea(Rect area) { mWorkArea = area; }
+    void setOutput(Rect output);                 // the whole screen: where fullscreen windows go
     Rect workArea() const { return mWorkArea; }
 
     // ---- lifecycle (called by the backend)
@@ -52,6 +55,9 @@ public:
     void resize(WindowId id, Rect r);
     void setMinimized(WindowId id, bool minimized);
     void toggleMaximized(WindowId id);
+    // Also what a client's xdg_toplevel.set_fullscreen / unset_fullscreen ends up calling.
+    void setFullscreen(WindowId id, bool fullscreen);
+    void toggleFullscreen(WindowId id);
     void switchWorkspace(int ws);
     void moveToWorkspace(WindowId id, int ws);
     void fitToWorkArea();                        // keep every window reachable after the area changes
@@ -82,6 +88,7 @@ private:
     int mWorkspace = 0;
     int mCascade = 0;
     Rect mWorkArea{ 0, 0, 1440, 900 };
+    Rect mOutput{ 0, 0, 1440, 900 };
     uint64_t mRevision = 0;
     Hooks mHooks;
 };

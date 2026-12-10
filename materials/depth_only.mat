@@ -1,0 +1,16 @@
+// Writes depth only: stand-ins in the overlay view for opaque things (window slabs, dock
+// cubes, tooltips) that must hide window content behind them.
+material {
+    name : DepthOnly,
+    shadingModel : unlit,
+    colorWrite : false,
+    depthWrite : true,
+    parameters : [ { type : float, name : unused } ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = float4(0.0);
+    }
+}

@@ -98,6 +98,8 @@ void Dock::create(Gfx& gfx, Theme const& theme, std::vector<AppInfo> const& apps
         it.miGlass->setParameter("edgeBend", 0.0f);       // liquid stretch: only for the active
         it.miGlass->setParameter("rimThickness", 0.0f);   // app's cube in the corner (see update)
         it.glass = gfx.createRenderable(gfx.glassCube, it.miGlass, {}, it.root);
+        if (!mDepthMi) mDepthMi = gfx.instance(Mat::DepthOnly);
+        gfx.createRenderable(gfx.glassCube, mDepthMi, { .overlay = true }, it.glass);   // follows the cube
         // No direct sunlight on the glass: on a perfectly smooth face the sun's highlight is
         // a near-infinite point that blooms into a white blob when a cube leans into it. The
         // glass still reflects the whole environment (and its rim light) instead.
@@ -119,6 +121,8 @@ void Dock::create(Gfx& gfx, Theme const& theme, std::vector<AppInfo> const& apps
 
     mTooltip.create(gfx, {}, 7);
     mTooltip.setOpacity(0.0f);
+    mTooltipOccluder = gfx.createRenderable(gfx.quad, mDepthMi, { .culling = false, .overlay = true }, mTooltip.entity);
+    gfx.setVisible(mTooltipOccluder, false);
     layout(0.0f);
     for (auto& it : mItems) {
         it.cur = slotCenter(it);
@@ -382,6 +386,11 @@ void Dock::update(Gfx& gfx, float t, float dt, Screen const& screen, State const
         float y = it.cur.y - it.curSize * 0.5f - 26.0f + (1.0f - mTooltipAlpha.value) * 8.0f;
         gfx.setTransform(mTooltip.entity, mTooltip.transformAt(screen.toWorld(it.cur.x, y, z), k * s));
         mTooltip.setOpacity(clamp01(mTooltipAlpha.value));
+    }
+    bool showOcc = mTooltipItem >= 0 && mTooltipAlpha.value > 0.05f;
+    if (showOcc != mTooltipOccluderShown) {
+        gfx.setVisible(mTooltipOccluder, showOcc);
+        mTooltipOccluderShown = showOcc;
     }
 }
 

@@ -384,7 +384,7 @@ MeshData makeExtrudedSquircle(float n, int segs) {
 
 // ---- Gfx ------------------------------------------------------------------------------------
 
-static char const* kMaterialFiles[] = { "glass_cube", "sprite", "frosted", "window", "lit_color", "shadow", "terrain", "icon", "wire", "bubble", "water_surface" };
+static char const* kMaterialFiles[] = { "glass_cube", "sprite", "frosted", "window", "lit_color", "shadow", "terrain", "icon", "wire", "bubble", "water_surface", "content", "depth_only" };
 
 Gfx::Gfx(Engine& engine, Scene& scene, std::string const& resourceDir, Rasterizer& raster)
     : mEngine(engine), mScene(scene), mRaster(raster) {
@@ -480,7 +480,12 @@ Entity Gfx::createRenderable(Mesh const& mesh, MaterialInstance* mi, RenderOpts 
         .culling(o.culling)
         .build(mEngine, e);
     tm().create(e, parent ? tm().getInstance(parent) : TransformManager::Instance{});
-    mScene.addEntity(e);
+    if (o.overlay && mOverlay) {
+        mOverlay->addEntity(e);
+        mOverlayIds.push_back(e.getId());
+    } else {
+        mScene.addEntity(e);
+    }
     return e;
 }
 
@@ -501,8 +506,10 @@ void Gfx::setVisible(Entity e, bool visible) {
     collectTree(tm(), e, all);
     for (Entity x : all) {
         if (!rm().hasComponent(x)) continue;
-        if (visible) mScene.addEntity(x);
-        else mScene.remove(x);
+        bool overlay = std::find(mOverlayIds.begin(), mOverlayIds.end(), x.getId()) != mOverlayIds.end();
+        Scene& s = overlay && mOverlay ? *mOverlay : mScene;
+        if (visible) s.addEntity(x);
+        else s.remove(x);
     }
 }
 
@@ -511,6 +518,8 @@ void Gfx::destroyEntity(Entity e) {
     collectTree(tm(), e, all);
     for (auto it = all.rbegin(); it != all.rend(); ++it) {
         mScene.remove(*it);
+        if (mOverlay) mOverlay->remove(*it);
+        mOverlayIds.erase(std::remove(mOverlayIds.begin(), mOverlayIds.end(), it->getId()), mOverlayIds.end());
         rm().destroy(*it);
         tm().destroy(*it);
         utils::EntityManager::get().destroy(*it);

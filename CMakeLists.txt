@@ -52,7 +52,8 @@ set_target_properties(FilamentDesktop PROPERTIES
 target_include_directories(FilamentDesktop PRIVATE ${CMAKE_SOURCE_DIR}/src ${FILAMENT_DIR}/include)
 target_link_directories(FilamentDesktop PRIVATE ${FILAMENT_DIR}/lib/arm64)
 target_compile_options(FilamentDesktop PRIVATE -Wall -Wno-unused-parameter -Wno-deprecated-declarations)
-set_source_files_properties(${CMAKE_SOURCE_DIR}/src/platform/mac/MacRasterizer.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/platform/mac/MacRasterizer.mm
+                            ${CMAKE_SOURCE_DIR}/src/platform/mac/MockContent.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 
 target_link_libraries(FilamentDesktop PRIVATE
     SDL3::SDL3

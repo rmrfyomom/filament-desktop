@@ -32,6 +32,7 @@ struct ShellOptions {
     std::vector<float> screenshotAt{ 4.0f };
     bool quitAfterScreenshot = false;
     bool autoplay = false;        // scripted demo: opens a few apps by itself
+    std::vector<std::string> launch;   // apps to start right away: "id" or "id:fullscreen"
 };
 
 // The desktop shell: owns the renderer, the window manager, the client backend and the
@@ -40,6 +41,7 @@ struct ShellOptions {
 class Shell {
 public:
     bool init(SDL_Window* window, void* nativeLayer, ShellOptions const& options);
+    bool fullscreenOnTop() const;   // the current desktop's top window is fullscreen
     void handleEvent(SDL_Event const& e);
     void frame(float dt);
     void shutdown();
@@ -74,6 +76,15 @@ private:
     filament::View* mView = nullptr;
     filament::Camera* mCamera = nullptr;
     filament::ColorGrading* mColorGrading = nullptr;
+    // Window content is drawn by a second view over the finished frame: native resolution, no
+    // post-processing, so client pixels reach the screen untouched.
+    filament::Scene* mOverlayScene = nullptr;
+    filament::View* mOverlayView = nullptr;
+    // Direct mode: a fullscreen window covers everything, so only its pixels are drawn and
+    // the rest of the desktop (3D scene, dock, menu bar, background animation) is idle.
+    bool mDirect = false;
+    double mPerfGpuMs = 0;
+    int mPerfGpuFrames = 0, mPerfDirectFrames = 0;
     filament::PBRNeutralToneMapper mToneMapper;
     Entity mCameraEntity;
 

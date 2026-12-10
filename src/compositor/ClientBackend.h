@@ -26,6 +26,7 @@ public:
     virtual void launch(AppInfo const& app) = 0;
 
     // WindowManager -> client protocol events.
+    // Surface size in points: the window's content area (below the server-side title bar).
     virtual void configure(WindowId id, float w, float h) = 0;   // xdg_toplevel.configure
     virtual void setActivated(WindowId id, bool active) = 0;     // activated state
     virtual void requestClose(WindowId id) = 0;                  // xdg_toplevel.close
@@ -36,6 +37,11 @@ public:
     virtual void pointerButton(WindowId id, uint32_t button, bool pressed) {}
     virtual void pointerLeave(WindowId id) {}
     virtual void key(WindowId id, uint32_t keycode, bool pressed) {}
+
+    // Output state clients render for: device pixels per point (wl_surface.preferred_buffer_scale
+    // / fractional-scale) and the desktop colour scheme (xdg-desktop-portal color-scheme).
+    virtual void setOutputScale(float scale) {}
+    virtual void setPreferDark(bool dark) {}
 
     // GPU texture holding the window's latest committed buffer, or nullptr when the
     // client has not drawn anything yet (the scene then shows an empty window body).

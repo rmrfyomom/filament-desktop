@@ -34,6 +34,13 @@ public:
     void destroy(Gfx& gfx);
 
     Hit hitTest(float x, float y, WindowManager const& wm) const;
+    // A fullscreen window that has settled on top of the current desktop: nothing else is
+    // visible, so the shell can stop drawing everything but its pixels.
+    WindowId directWindow(WindowManager const& wm) const;
+    // Slide a fullscreen window's title strip in from the top edge (pointer at the top).
+    void setReveal(bool on) { mReveal = on; }
+    bool revealShown() const { return mRevealAmount > 0.5f; }
+    static constexpr uint8_t kDirectLayer = 0x2;   // overlay layer drawn in direct mode
     void setInteractive(WindowId id) { mInteractive = id; }   // visuals track the WM rect exactly
     void setHover(Hit const& h) { mHover = h; }
 
@@ -43,6 +50,16 @@ private:
         WindowId id = kNoWindow;
         std::string appId;
         Entity root, slab, shadow;
+        Entity content, occluder;            // overlay view: the client's pixels, the slab's depth
+        filament::MaterialInstance* miContent = nullptr;
+        filament::Texture* boundTex = nullptr;
+        Spring chrome{ 1, 220, 30 };         // 1 = decorated, 0 = fullscreen (no title bar)
+        Entity strip;                        // fullscreen: revealed title strip (overlay)
+        filament::MaterialInstance* miStrip = nullptr;
+        filament::Texture* stripTex = nullptr;
+        int stripW = 0;
+        bool stripDark = false, stripShown = false, direct = false;
+        std::string stripTitle;
         Entity buttons[3];
         filament::MaterialInstance* miBtn[3] = {};
         Label glyphs[3];
@@ -68,10 +85,14 @@ private:
 
     Theme mTheme;
     ClientBackend* mBackend = nullptr;
+    filament::MaterialInstance* mDepthMi = nullptr;
     std::map<WindowId, View> mViews;
     Spring mScroll{ 0, 140, 22 };
     WindowId mInteractive = kNoWindow;
     Hit mHover;
+    bool mReveal = false;
+    Spring mRevealSpring{ 0, 300, 34 };
+    float mRevealAmount = 0.0f;
     Screen mScreen;
 };
 

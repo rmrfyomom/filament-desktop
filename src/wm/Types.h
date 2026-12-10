@@ -32,6 +32,9 @@ struct AppInfo {
     // from the .desktop file on Linux). "@trash" asks for the system trash icon. Empty or
     // missing -> generated art from symbol/colours/shape above.
     std::string iconPath;
+    // The app asks for fullscreen as it maps its first window (a game, a video player):
+    // xdg_toplevel.set_fullscreen before the first commit.
+    bool fullscreen = false;
 };
 
 } // namespace fd

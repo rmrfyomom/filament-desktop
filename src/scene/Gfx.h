@@ -27,7 +27,7 @@ using filament::math::float4;
 using filament::math::mat4f;
 using utils::Entity;
 
-enum class Mat { GlassCube, Sprite, Frosted, Window, LitColor, SoftShadow, Terrain, Icon, Wire, Bubble, WaterSurface, Count };
+enum class Mat { GlassCube, Sprite, Frosted, Window, LitColor, SoftShadow, Terrain, Icon, Wire, Bubble, WaterSurface, Content, DepthOnly, Count };
 
 struct MeshData {
     std::vector<float3> positions;
@@ -89,6 +89,9 @@ struct RenderOpts {
     bool receiveShadows = false;
     uint8_t priority = 4;
     bool culling = true;
+    // Drawn by the overlay view instead of the main one: native resolution, no post-processing
+    // (window content, plus depth-only stand-ins for whatever must hide it).
+    bool overlay = false;
 };
 
 // Small façade over the Filament engine shared by all scene parts.
@@ -99,6 +102,7 @@ public:
 
     filament::Engine& engine() { return mEngine; }
     filament::Scene& scene() { return mScene; }
+    void setOverlayScene(filament::Scene* s) { mOverlay = s; }
     Rasterizer& raster() { return mRaster; }
     filament::TransformManager& tm() { return mEngine.getTransformManager(); }
     filament::RenderableManager& rm() { return mEngine.getRenderableManager(); }
@@ -134,6 +138,8 @@ public:
 private:
     filament::Engine& mEngine;
     filament::Scene& mScene;
+    filament::Scene* mOverlay = nullptr;
+    std::vector<uint32_t> mOverlayIds;   // overlay renderables (also while hidden)
     Rasterizer& mRaster;
     filament::Material* mMaterials[size_t(Mat::Count)] = {};
     std::vector<filament::MaterialInstance*> mInstances;

@@ -1,0 +1,44 @@
+// Window content (a client buffer), drawn by the overlay view: no tone mapping, no bloom, no
+// supersampling, nothing between the client's pixels and the screen. The texture is sRGB, so
+// sampling decodes it to linear; it is encoded straight back here, and since the overlay view
+// writes its output untouched, the screen receives the client's original bytes. When the
+// window is settled the quad is exactly one texel per device pixel, so filtering changes
+// nothing either. The bottom corners are rounded to the slab's radius.
+material {
+    name : Content,
+    shadingModel : unlit,
+    blending : transparent,
+    depthWrite : false,
+    parameters : [
+        { type : sampler2d, name : image },
+        { type : float2, name : sizePx },     // quad size in device pixels
+        { type : float,  name : radiusPx },   // bottom corner radius in device pixels
+        { type : float,  name : gain },       // 1 (kept for exposure compensation)
+        { type : float,  name : opacity }
+    ],
+    requires : [ uv0 ]
+}
+
+fragment {
+    float3 encodeSrgb(float3 c) {
+        c = saturate(c);
+        float3 lo = c * 12.92;
+        float3 hi = 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055;
+        return mix(lo, hi, step(float3(0.0031308), c));
+    }
+
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        float2 uv = getUV0();
+        float4 c = texture(materialParams_image, uv);   // premultiplied, rgb decoded to linear
+        float3 rgb = encodeSrgb(c.rgb / max(c.a, 1e-4));
+        // rounded bottom corners (uv.y = 0 is the bottom edge)
+        float2 p = uv * materialParams.sizePx;
+        float r = materialParams.radiusPx;
+        float2 q = float2(min(p.x, materialParams.sizePx.x - p.x), p.y);
+        float corner = 1.0;
+        if (q.x < r && q.y < r) corner = saturate(r - length(float2(r) - q) + 0.5);
+        float a = c.a * corner * materialParams.opacity;
+        material.baseColor = float4(rgb * materialParams.gain * a, a);
+    }
+}

@@ -79,6 +79,10 @@ private:
     RoundedBox mShelfBox;
     filament::MaterialInstance *miShelf = nullptr, *miShelfShadow = nullptr, *miCornerShadow = nullptr;
     Label mTooltip;
+    // overlay view: depth-only stand-ins so window content stays hidden behind the dock
+    filament::MaterialInstance* mDepthMi = nullptr;
+    Entity mTooltipOccluder;
+    bool mTooltipOccluderShown = false;
     Spring mTooltipAlpha{ 0.0f, 200.0f, 26.0f };
     Spring mShelfWidth{ 0.0f, 300.0f, 32.0f };
     int mTooltipItem = -1;

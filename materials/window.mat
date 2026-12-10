@@ -24,8 +24,8 @@ fragment {
         float3 col = materialParams.edgeColor;
         float rough = 0.55;
         if (uv.x >= 0.0) {
-            float2 p = uv * materialParams.size;              // world units from bottom-left
-            float fromTop = materialParams.size.y - p.y;
+            float2 p = uv * materialParams.size;              // world units from the top-left
+            float fromTop = p.y;                              // (the front face's uvs run top-down)
             float th = materialParams.titleHeight;
             float inTitle = 1.0 - step(th, fromTop);
             float3 title = mix(materialParams.titleColor * 0.97, materialParams.titleColor, materialParams.focus);
@@ -34,7 +34,8 @@ fragment {
             float line = 1.0 - smoothstep(0.0, 0.012, abs(fromTop - th));
             col = mix(col, col * 0.86, line);
             if (inTitle < 0.5 && materialParams.hasContent > 0.5) {
-                float2 cuv = float2(uv.x, p.y / max(materialParams.size.y - th, 0.001));
+                // the content area, under the title bar; texture rows run top-down too
+                float2 cuv = float2(uv.x, (fromTop - th) / max(materialParams.size.y - th, 0.001));
                 float4 c = texture(materialParams_content, cuv);
                 col = mix(col, c.rgb, c.a);
             }
