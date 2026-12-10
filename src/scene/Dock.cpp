@@ -99,7 +99,7 @@ void Dock::create(Gfx& gfx, Theme const& theme, std::vector<AppInfo> const& apps
         it.miGlass->setParameter("glowColor", theme.glassGlow);
         it.miGlass->setParameter("rimColor", theme.glassRim);
         it.miGlass->setParameter("lightDir", normalize(float3{ -0.45f, 0.8f, 0.4f }));
-        it.miGlass->setParameter("edgeBend", 0.9f);
+        it.miGlass->setParameter("edgeBend", 1.3f);
         it.glass = gfx.createRenderable(gfx.glassCube, it.miGlass, {}, it.root);
 
         it.miDot = gfx.instance(Mat::LitColor);
@@ -303,7 +303,7 @@ void Dock::update(Gfx& gfx, float t, float dt, Screen const& screen, State const
         gfx.setTransform(it.glass, rot);
         gfx.setTransform(it.sprite, billboard(wp, cam) * mat4f::scaling(float3{ kIconScale, kIconScale, 1.0f }));
         it.miGlass->setParameter("highlight", it.glow.value);
-        it.miGlass->setParameter("thickness", size * 0.4f);
+        it.miGlass->setParameter("thickness", size * 0.12f);
 
         // running indicator on the shelf's front edge
         float dz = kDockZ + kShelfDepth * 0.5f + 0.01f;

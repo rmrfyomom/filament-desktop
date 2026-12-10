@@ -145,6 +145,6 @@ MeshData makeTorus(float major, float minor, int rings, int segments);
 // Unit cube whose 8 vertices are rounded off by a sphere of radius `cornerRadius` (measured
 // from the centre, 0.5..0.866) blended in over `blend`; the middle of each edge stays crisp,
 // softened only by a tiny `edgeBevel`.
-MeshData makeVertexRoundedCube(float R, float k, int segs);
+MeshData makeExtrudedSquircle(float n, int segs);
 
 } // namespace fd

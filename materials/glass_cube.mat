@@ -42,59 +42,50 @@ vertex {
 
 fragment {
     void material(inout MaterialInputs material) {
-        // Liquid lensing: the face is flat in the middle, but towards its borders the normal
-        // used for shading and refraction rolls outward, like the thick rounded rim of a
-        // liquid-glass panel. Whatever is behind gets stretched there; the middle stays true.
-        float3 p = variable_objPos.xyz * 2.0;               // [-1, 1]
-        float3 ap = abs(p);
-        float3 faceN = ap.x > ap.y && ap.x > ap.z ? float3(sign(p.x), 0.0, 0.0)
-                     : (ap.y > ap.z ? float3(0.0, sign(p.y), 0.0) : float3(0.0, 0.0, sign(p.z)));
-        float3 inPlane = p - faceN * dot(p, faceN);         // position across the face
-        float3 a = abs(inPlane);
-        float3 roll = sign(inPlane) * pow(smoothstep(0.55, 1.0, a), float3(2.0));
-        // the rounded vertex caps already curve on their own: no extra bend there
-        float cap = smoothstep(0.62, 0.74, length(variable_objPos.xyz));
-        float3 bendObj = roll * materialParams.edgeBend * (1.0 - cap);
+        // Liquid lensing on the front and back faces: flat in the middle, but towards the
+        // squircle outline the normal used for refraction and highlights rolls outward, like
+        // the thick rim of a liquid-glass panel, so what's behind stretches near the edge.
+        float2 q = variable_objPos.xy * 2.0;                 // [-1, 1] across the face
+        const float n = 5.0;                                 // same superellipse as the mesh
+        float2 aq = max(abs(q), float2(1e-4));
+        float r = pow(pow(aq.x, n) + pow(aq.y, n), 1.0 / n); // 0 centre .. 1 outline
+        float2 dir = normalize(sign(q) * pow(aq, float2(n - 1.0)));
+        float onCap = step(0.499, abs(variable_objPos.z));   // the sides get no extra bend
+        float band = smoothstep(0.5, 1.0, r);
+        float3 bendObj = float3(dir * band * band * materialParams.edgeBend * onCap, 0.0);
         float3 bendWorld = variable_axisX.xyz * bendObj.x + variable_axisY.xyz * bendObj.y
                          + variable_axisZ.xyz * bendObj.z;
         mat3 tbn = getWorldTangentFrame();
         float3 Nw = normalize(tbn[2] + bendWorld);
         material.normal = normalize(float3(dot(tbn[0], Nw), dot(tbn[1], Nw), dot(tbn[2], Nw)));
         prepareMaterial(material);
+
         float3 N = getWorldNormalVector();
         float3 V = getWorldViewVector();
-        float NoV = max(saturate(dot(N, V)), 0.12);   // capped grazing: avoids HDR edge sparkle
+        float NoV = max(saturate(dot(N, V)), 0.12);
         float fres = pow(1.0 - NoV, 3.0);
 
-        // White (opal) glass: clearest looking straight through a face so the icon stays
-        // readable, milkier and more frosted towards the bevels and rounded vertices.
-        float clarity = smoothstep(0.12, 0.75, NoV);
+        // Clear white glass, the same everywhere: no frosting towards the edges.
         material.baseColor = float4(materialParams.tint, 1.0);
-        // Polished caps: where the surface curves tightly the refraction would squeeze the
-        // whole scene into a few pixels and alias into scratches; a smoother (blurrier) mip
-        // of the refracted image there reads as a soft, polished glow instead.
-        material.roughness = max(mix(0.06, 0.0, clarity), cap * 0.3);
+        material.roughness = 0.0;
         material.metallic = 0.0;
-        material.reflectance = 0.75;
-        material.transmission = mix(0.6, 0.93, clarity);
-        material.ior = materialParams.ior;
+        material.reflectance = 0.6;
+        material.transmission = 0.95;
+        // The sides pass light straight through (no bend), so a turned cube doesn't show a
+        // ghost copy of the icon in its side wall; the lens lives on the front and back.
+        material.ior = mix(1.0, materialParams.ior, onCap);
         material.thickness = materialParams.thickness;
         material.absorption = float3(0.0);
-        // Grazing sides are only a pixel or two wide on screen; full-strength mirror reflections
-        // of the bright studio panels there break up into dotted lines, so fade the coat out.
-        material.clearCoat = smoothstep(0.08, 0.45, dot(getWorldNormalVector(), V));
-        material.clearCoatRoughness = 0.06;
+        // grazing sides are only a pixel or two wide; full mirror reflections there sparkle
+        material.clearCoat = smoothstep(0.08, 0.45, dot(N, V));
+        material.clearCoatRoughness = 0.04;
 
-        // Rim light: brightest where the silhouette faces the key light, so it runs along the
-        // rounded corners and morphs as the cube rotates.
+        // a thin rim highlight that slides along the silhouette as the cube turns
         float3 L = normalize(materialParams.lightDir);
         float facing = saturate(dot(N, L) * 0.5 + 0.5);
-        float rim = fres * (0.25 + 1.6 * pow(facing, 4.0));
-        // dispersion-ish: warm on one side of the rim, cool on the other
+        float rim = fres * fres * (0.15 + 1.2 * pow(facing, 4.0));
         float3 split = mix(float3(0.55, 0.75, 1.0), float3(1.0, 0.8, 0.7), facing);
-        float3 glow = materialParams.glowColor * materialParams.highlight * (0.15 + fres);
-        // a little self-light keeps the milky body reading white rather than grey
-        float3 milk = materialParams.tint * (0.02 + 0.06 * (1.0 - clarity));
-        material.emissive = float4(materialParams.rimColor * split * rim + glow + milk, 0.0);
+        float3 glow = materialParams.glowColor * materialParams.highlight * (0.1 + fres);
+        material.emissive = float4(materialParams.rimColor * split * rim + glow, 0.0);
     }
 }

@@ -334,53 +334,50 @@ MeshData makeTorus(float R, float r, int rings, int segs) {
     return m;
 }
 
-MeshData makeVertexRoundedCube(float R, float k, int segs) {
-    // A unit cube whose 8 vertices are cut by a sphere of radius R (blended into the faces
-    // over k). The 12 edges stay sharp. Positions come from a continuous surface function and
-    // normals are its exact derivative, so the rounded caps are perfectly smooth (polished)
-    // and the flat faces keep exact face normals.
+MeshData makeExtrudedSquircle(float n, int segs) {
+    // The app-icon outline (a superellipse |x|^n + |y|^n = r^n: Apple's continuous-curvature
+    // "squircle") as the front face of a unit cube, extruded straight back to an identical
+    // back face. Front, back and sides meet at crisp edges; only the outline is rounded.
     MeshData m;
     const float h = 0.5f;
-    auto smin = [](float a, float b, float kk) {
-        float t = std::clamp(0.5f + 0.5f * (b - a) / kk, 0.0f, 1.0f);
-        return b + (a - b) * t - kk * t * (1.0f - t);
+    std::vector<float2> outline, onrm;
+    for (int i = 0; i < segs; ++i) {
+        float t = float(i) / segs * 2.0f * kPi;
+        float c = std::cos(t), s = std::sin(t);
+        auto sp = [n](float v) { return std::copysign(std::pow(std::abs(v), 2.0f / n), v); };
+        float2 p{ h * sp(c), h * sp(s) };
+        outline.push_back(p);
+        // gradient of |x|^n + |y|^n
+        float2 g{ std::copysign(std::pow(std::abs(p.x), n - 1.0f), p.x),
+                  std::copysign(std::pow(std::abs(p.y), n - 1.0f), p.y) };
+        onrm.push_back(normalize(g));
+    }
+    auto add = [&](float3 p, float3 nrm) {
+        m.positions.push_back(p);
+        m.normals.push_back(nrm);
+        m.uvs.push_back({ p.x + 0.5f, p.y + 0.5f });
+        return uint16_t(m.positions.size() - 1);
     };
-    auto surf = [&](float3 q) { float L = length(q); return q * (smin(L, R, k) / L); };
-    // denser sampling towards the face borders, where the caps curve
-    std::vector<float> coords;
-    for (int i = 0; i <= segs; ++i) coords.push_back(h * std::sin((float(i) / segs * 2.0f - 1.0f) * kPi * 0.5f));
-    const int n = int(coords.size());
-    const float e = 1e-3f;
-    for (int axis = 0; axis < 3; ++axis) {
-        for (float side : { 1.0f, -1.0f }) {
-            int ua = (axis + 1) % 3, va = (axis + 2) % 3;
-            uint16_t base = uint16_t(m.positions.size());
-            for (int j = 0; j < n; ++j)
-                for (int i = 0; i < n; ++i) {
-                    float u = coords[size_t(i)], v = coords[size_t(j)];
-                    auto at = [&](float uu, float vv) {
-                        float3 q{};
-                        q[axis] = side * h;
-                        q[ua] = uu;
-                        q[va] = vv;
-                        return surf(q);
-                    };
-                    // one-sided differences at the borders so we never step off the face
-                    float u0 = std::max(u - e, -h), u1 = std::min(u + e, h);
-                    float v0 = std::max(v - e, -h), v1 = std::min(v + e, h);
-                    float3 du = at(u1, v) - at(u0, v), dv = at(u, v1) - at(u, v0);
-                    float3 nrm = normalize(cross(du, dv)) * side;
-                    m.positions.push_back(at(u, v));
-                    m.normals.push_back(nrm);
-                    m.uvs.push_back({ u + 0.5f, v + 0.5f });
-                }
-            for (int j = 0; j < n - 1; ++j)
-                for (int i = 0; i < n - 1; ++i) {
-                    uint16_t a = base + j * n + i, b = a + 1, c = a + n, d = c + 1;
-                    if (side > 0) m.indices.insert(m.indices.end(), { a, b, d, a, d, c });
-                    else m.indices.insert(m.indices.end(), { a, d, b, a, c, d });
-                }
+    for (float side : { 1.0f, -1.0f }) {
+        uint16_t centre = add({ 0, 0, side * h }, { 0, 0, side });
+        uint16_t first = uint16_t(m.positions.size());
+        for (auto p : outline) add({ p.x, p.y, side * h }, { 0, 0, side });
+        for (int i = 0; i < segs; ++i) {
+            uint16_t a = first + uint16_t(i), b = first + uint16_t((i + 1) % segs);
+            if (side > 0) m.indices.insert(m.indices.end(), { centre, a, b });
+            else m.indices.insert(m.indices.end(), { centre, b, a });
         }
+    }
+    uint16_t wall = uint16_t(m.positions.size());
+    for (int i = 0; i < segs; ++i) {
+        float3 nrm{ onrm[size_t(i)].x, onrm[size_t(i)].y, 0 };
+        add({ outline[size_t(i)].x, outline[size_t(i)].y, h }, nrm);
+        add({ outline[size_t(i)].x, outline[size_t(i)].y, -h }, nrm);
+    }
+    for (int i = 0; i < segs; ++i) {
+        uint16_t f0 = wall + uint16_t(2 * i), b0 = f0 + 1;
+        uint16_t f1 = wall + uint16_t(2 * ((i + 1) % segs)), b1 = f1 + 1;
+        m.indices.insert(m.indices.end(), { f0, b0, b1, f0, b1, f1 });
     }
     return m;
 }
@@ -399,7 +396,7 @@ Gfx::Gfx(Engine& engine, Scene& scene, std::string const& resourceDir, Rasterize
     sphere = upload(makeSphere(32, 48));
     torus = upload(makeTorus(1.0f, 0.35f, 64, 32));
     cube.create(engine, float3(0.5f), float3(0.15f), 6, false);
-    glassCube = upload(makeVertexRoundedCube(0.8f, 0.1f, 44));
+    glassCube = upload(makeExtrudedSquircle(5.0f, 256));
     pill.create(engine, float3(0.5f), float3(0.25f), 5, false);
 
     Bitmap w;
