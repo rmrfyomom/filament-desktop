@@ -119,7 +119,7 @@ void WindowLayer::destroyView(Gfx& gfx, View& v) {
     // still name (the client's, freed later by the backend) must not outlive them
     auto& engine = gfx.engine();
     for (filament::MaterialInstance* mi : { v.miSlab, v.miContent, v.miStrip, v.miShadow, v.miBtn[0], v.miBtn[1], v.miBtn[2] })
-        if (mi) engine.destroy(mi);
+        gfx.release(mi);
     if (v.stripTex) engine.destroy(v.stripTex);
 }
 

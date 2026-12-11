@@ -437,6 +437,13 @@ MaterialInstance* Gfx::instance(Mat m) {
     return mi;
 }
 
+void Gfx::release(MaterialInstance* mi) {
+    if (!mi) return;
+    auto it = std::find(mInstances.begin(), mInstances.end(), mi);
+    if (it != mInstances.end()) mInstances.erase(it);
+    mEngine.destroy(mi);
+}
+
 Mesh Gfx::upload(MeshData const& md) {
     Mesh mesh;
     size_t vc = md.positions.size();

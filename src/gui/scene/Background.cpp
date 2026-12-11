@@ -139,7 +139,9 @@ void Background::create(Gfx& gfx, Theme const& th, Bitmap const& sand) {
     mDunesMi->setParameter("sandTex", mSandTex ? mSandTex : gfx.whiteTexture(), rep);
     mDunesMi->setParameter("sandScale", 9.0f);
     mDunesMi->setParameter("sandFade", float2{ -95.0f, 6.0f });
-    gfx.createRenderable(mDunes, mDunesMi, { .castShadows = false, .receiveShadows = true }, mSeaGroup);
+    // No shadows on the sea floor: nothing visibly casts onto it (it sits far behind the UI),
+    // and soft shadows over half the screen cost more than the rest of the background.
+    gfx.createRenderable(mDunes, mDunesMi, { .castShadows = false, .receiveShadows = false }, mSeaGroup);
 
     // the water surface overhead
     mSurface = gfx.upload(makePlane(-300.0f, 300.0f, -320.0f, 60.0f, 40, 40));

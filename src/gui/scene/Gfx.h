@@ -108,6 +108,8 @@ public:
     filament::RenderableManager& rm() { return mEngine.getRenderableManager(); }
 
     filament::MaterialInstance* instance(Mat m);
+    // Destroys an instance from instance() before Gfx goes (Gfx destroys the rest itself).
+    void release(filament::MaterialInstance* mi);
     Mesh upload(MeshData const& data);
     void destroy(Mesh& mesh);
 

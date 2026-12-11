@@ -157,6 +157,10 @@ Texture* makeEquirect(Engine& engine, Theme const& th, bool studio, int w, float
             d = pitchUp(d, th.viewPitch);   // the camera looks up: show the sky that's above
             float3 c = skyRadiance(d, th, studio) * gain;
             if (!studio && th.stars > 0.0f && w >= 1024 && d.y > 0.01f) c += starAt(x, y, d, th) * gain;
+            // Never exactly black: on GPUs that run mediump at 16 bits (ANGLE on Metal, many
+            // mobile GPUs) the reflection prefilter turns zero texels into NaN, which then
+            // spreads over everything reflective as solid white. Far below anything visible.
+            c = max(c, float3(0.002f));
             data[size_t(y) * w + x] = half4(c.x, c.y, c.z, 1.0f);
         }
     }

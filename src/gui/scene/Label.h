@@ -63,7 +63,7 @@ public:
     void destroy(Gfx& gfx) {
         // entity, then material instance, then texture: a live instance must not name a dead texture
         if (entity) gfx.destroyEntity(entity);
-        if (mi) gfx.engine().destroy(mi);
+        gfx.release(mi);
         if (tex) gfx.engine().destroy(tex);
         entity = {};
         mi = nullptr;
