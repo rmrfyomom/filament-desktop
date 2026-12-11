@@ -1,5 +1,6 @@
 #include "WaylandClients.h"
 
+#include "GpuPlatform.h"
 #include "Wlr.h"
 #include "scene/Gfx.h"
 #include "wm/WindowManager.h"
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <csignal>
+#include <cstdio>
 #include <ctime>
 #include <unistd.h>
 
@@ -51,6 +53,8 @@ struct WaylandClients::Toplevel {
     Listener decoMode, decoDestroy;
     filament::Texture* tex = nullptr;
     int texW = 0, texH = 0;
+    wlr_buffer* buffer = nullptr;          // GPU path: the composited window, and its EGL image
+    EGLImageKHR image = EGL_NO_IMAGE_KHR;
     uint64_t signature = 0;
     int reportedW = 0, reportedH = 0;
 
@@ -67,12 +71,14 @@ struct WaylandClients::Popup {
     Listener commit, destroy;
 };
 
-WaylandClients::WaylandClients(wl_display* display, wlr_renderer* renderer, wlr_seat* seat, WindowManager& wm,
-                               Gfx& gfx, std::vector<AppInfo> apps)
-    : mSeat(seat), mWm(wm), mGfx(gfx), mApps(std::move(apps)) {
-    // Buffers: shared memory only. Every client can draw into it (software rendering in a VM
-    // included), and its pixels are directly readable for compositing.
-    wlr_renderer_init_wl_shm(renderer, display);
+WaylandClients::WaylandClients(wl_display* display, wlr_renderer* renderer, wlr_allocator* allocator,
+                               GpuPlatform* gpu, wlr_seat* seat, WindowManager& wm, Gfx& gfx, std::vector<AppInfo> apps)
+    : mRenderer(renderer), mAllocator(allocator), mGpu(gpu), mSeat(seat), mWm(wm), mGfx(gfx), mApps(std::move(apps)) {
+    // Buffers. With a GPU: shared memory and dmabufs (linux-dmabuf), so clients render on the
+    // GPU and hand their buffers over without a copy. Without one: shared memory only, whose
+    // pixels the CPU compositing reads.
+    if (mGpu) wlr_renderer_init_wl_display(renderer, display);
+    else wlr_renderer_init_wl_shm(renderer, display);
     wlr_compositor_create(display, 6, renderer);
     wlr_subcompositor_create(display);
     wlr_data_device_manager_create(display);
@@ -118,13 +124,26 @@ WaylandClients::WaylandClients(wl_display* display, wlr_renderer* renderer, wlr_
 WaylandClients::~WaylandClients() {
     for (auto& t : mToplevels) {
         t->disconnectAll();
-        if (t->tex) mGfx.engine().destroy(t->tex);
+        retireContent(*t);
     }
     for (auto& p : mPopups) {
         p->commit.disconnect();
         p->destroy.disconnect();
     }
-    for (auto& [tex, frames] : mRetired) mGfx.engine().destroy(tex);
+    for (Retired& r : mRetired) {
+        if (r.tex) mGfx.engine().destroy(r.tex);
+        if (r.image && mGpu) mGpu->destroyImage(static_cast<EGLImageKHR>(r.image));
+        if (r.buffer) wlr_buffer_drop(r.buffer);
+    }
+}
+
+void WaylandClients::retireContent(Toplevel& t) {
+    // the shell may still draw it for a while (a closing window animates away with it)
+    if (t.tex || t.buffer) mRetired.push_back({ t.tex, t.buffer, t.image, 120 });
+    t.tex = nullptr;
+    t.buffer = nullptr;
+    t.image = EGL_NO_IMAGE_KHR;
+    t.texW = t.texH = 0;
 }
 
 // ---- toplevels ------------------------------------------------------------------------------
@@ -213,11 +232,7 @@ void WaylandClients::onUnmap(Toplevel& t) {
     t.mapped = false;
     if (t.id) mWm.removeWindow(t.id);   // the shell animates it away with its last picture
     t.id = kNoWindow;
-    if (t.tex) {
-        mRetired.push_back({ t.tex, 120 });
-        t.tex = nullptr;
-        t.texW = t.texH = 0;
-    }
+    retireContent(t);
 }
 
 WaylandClients::Toplevel* WaylandClients::find(WindowId id) {
@@ -356,6 +371,8 @@ void WaylandClients::launch(AppInfo const& app) {
     if (pid == 0) {
         setsid();
         unsetenv("EGL_PLATFORM");   // ours (headless rendering), not the client's
+        unsetenv("mesa_glthread");
+        if (getenv("FD_APP_SOFTWARE_GL")) setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
         execl("/bin/sh", "/bin/sh", "-c", app.exec.c_str(), static_cast<char*>(nullptr));
         _exit(127);
     }
@@ -372,14 +389,17 @@ void WaylandClients::dispatch() {
     // forget destroyed objects (outside their own callbacks)
     mToplevels.erase(std::remove_if(mToplevels.begin(), mToplevels.end(),
                                     [this](auto& t) {
-                                        if (t->dead && t->tex) mRetired.push_back({ t->tex, 120 });
+                                        if (t->dead) retireContent(*t);
                                         return t->dead;
                                     }),
                      mToplevels.end());
     mPopups.erase(std::remove_if(mPopups.begin(), mPopups.end(), [](auto& p) { return p->dead; }), mPopups.end());
     for (size_t i = 0; i < mRetired.size();) {
-        if (--mRetired[i].second <= 0) {
-            mGfx.engine().destroy(mRetired[i].first);
+        Retired& r = mRetired[i];
+        if (--r.frames <= 0) {
+            if (r.tex) mGfx.engine().destroy(r.tex);
+            if (r.image && mGpu) mGpu->destroyImage(static_cast<EGLImageKHR>(r.image));
+            if (r.buffer) wlr_buffer_drop(r.buffer);
             mRetired.erase(mRetired.begin() + long(i));
         } else {
             ++i;
@@ -405,6 +425,7 @@ void WaylandClients::dispatch() {
             composite(*t);
         }
     }
+    finishGpuWork();
 }
 
 void WaylandClients::composite(Toplevel& t) {
@@ -412,6 +433,17 @@ void WaylandClients::composite(Toplevel& t) {
     if (g.width <= 0 || g.height <= 0) return;
     int scale = std::max(1, int(t.xdg->base->surface->current.scale));
     int W = g.width * scale, H = g.height * scale;
+    if (!(mGpu ? compositeGpu(t, W, H, scale) : compositeCpu(t, W, H, scale))) return;
+
+    // the client settled on a size of its own: the shell adopts it (no new configure)
+    if ((g.width != t.reportedW || g.height != t.reportedH) && t.id && mShell.surfaceSize) {
+        t.reportedW = g.width;
+        t.reportedH = g.height;
+        mShell.surfaceSize(t.id, float(g.width), float(g.height));
+    }
+}
+
+bool WaylandClients::compositeCpu(Toplevel& t, int W, int H, int scale) {
     Bitmap out;
     out.width = W;
     out.height = H;
@@ -419,7 +451,7 @@ void WaylandClients::composite(Toplevel& t) {
     pixman_image_t* dst = pixman_image_create_bits(PIXMAN_a8b8g8r8, W, H, reinterpret_cast<uint32_t*>(out.pixels.data()), W * 4);
 
     // the toplevel, then its subsurfaces and popups in stacking order, blended over each other
-    struct Ctx { pixman_image_t* dst; wlr_box g; int scale; } ctx{ dst, g, scale };
+    struct Ctx { pixman_image_t* dst; wlr_box g; int scale; } ctx{ dst, geometryOf(t.xdg), scale };
     wlr_xdg_surface_for_each_surface(
         t.xdg->base,
         [](wlr_surface* s, int sx, int sy, void* data) {
@@ -438,21 +470,90 @@ void WaylandClients::composite(Toplevel& t) {
         &ctx);
     pixman_image_unref(dst);
 
-    if (t.tex && (W != t.texW || H != t.texH)) {
-        // a new size needs a new texture; the old one may still be drawn this frame
-        mRetired.push_back({ t.tex, 120 });
-        t.tex = nullptr;
-    }
+    // a new size needs a new texture; the old one may still be drawn this frame
+    if (t.tex && (W != t.texW || H != t.texH)) retireContent(t);
     mGfx.updateTexture(t.tex, out, false);
     t.texW = W;
     t.texH = H;
+    return true;
+}
 
-    // the client settled on a size of its own: the shell adopts it (no new configure)
-    if ((g.width != t.reportedW || g.height != t.reportedH) && t.id && mShell.surfaceSize) {
-        t.reportedW = g.width;
-        t.reportedH = g.height;
-        mShell.surfaceSize(t.id, float(g.width), float(g.height));
+bool WaylandClients::compositeGpu(Toplevel& t, int W, int H, int scale) {
+    using namespace filament;
+    if (t.buffer && (W != t.texW || H != t.texH)) retireContent(t);
+    if (!t.buffer) {
+        // the driver picks the layout (no explicit modifier): wlroots renders into it, Filament
+        // samples it, both on the same GPU
+        wlr_drm_format_set formats{};
+        wlr_drm_format_set_add(&formats, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_INVALID);
+        t.buffer = wlr_allocator_create_buffer(mAllocator, W, H, wlr_drm_format_set_get(&formats, DRM_FORMAT_ARGB8888));
+        wlr_drm_format_set_finish(&formats);
+        wlr_dmabuf_attributes dmabuf{};
+        if (!t.buffer || !wlr_buffer_get_dmabuf(t.buffer, &dmabuf)) {
+            std::fprintf(stderr, "filament-desktop: no GPU buffer for a %dx%d window\n", W, H);
+            retireContent(t);
+            return false;
+        }
+        t.image = mGpu->importDmabuf(dmabuf);
+        if (t.image == EGL_NO_IMAGE_KHR) {
+            retireContent(t);
+            return false;
+        }
+        t.tex = Texture::Builder()
+                    .width(uint32_t(W))
+                    .height(uint32_t(H))
+                    .levels(1)
+                    .format(Texture::InternalFormat::RGBA8)
+                    .sampler(Texture::Sampler::SAMPLER_2D)
+                    .external()
+                    .build(mGfx.engine());
+        t.tex->setExternalImage(mGfx.engine(), mGpu->createExternalImage(t.image));
+        t.texW = W;
+        t.texH = H;
     }
+
+    // the toplevel, then its subsurfaces and popups in stacking order, over transparency
+    wlr_render_pass* pass = wlr_renderer_begin_buffer_pass(mRenderer, t.buffer, nullptr);
+    if (!pass) return false;
+    wlr_render_rect_options clear{};
+    clear.box = { 0, 0, W, H };
+    clear.color = { 0, 0, 0, 0 };
+    clear.blend_mode = WLR_RENDER_BLEND_MODE_NONE;
+    wlr_render_pass_add_rect(pass, &clear);
+    struct Ctx { wlr_render_pass* pass; wlr_box g; int scale; } ctx{ pass, geometryOf(t.xdg), scale };
+    wlr_xdg_surface_for_each_surface(
+        t.xdg->base,
+        [](wlr_surface* s, int sx, int sy, void* data) {
+            auto* c = static_cast<Ctx*>(data);
+            wlr_texture* tex = wlr_surface_get_texture(s);
+            if (!tex) return;
+            wlr_render_texture_options o{};
+            o.texture = tex;
+            o.dst_box = { (sx - c->g.x) * c->scale, (sy - c->g.y) * c->scale, s->current.width * c->scale,
+                          s->current.height * c->scale };
+            o.transform = s->current.transform;
+            wlr_render_pass_add_texture(c->pass, &o);
+        },
+        &ctx);
+    wlr_render_pass_submit(pass);
+    mGpuPending = true;
+    return true;
+}
+
+void WaylandClients::finishGpuWork() {
+    // wlroots composited on its own GL context: let it finish before Filament samples the
+    // buffers on another (implicit synchronisation across contexts is not a given)
+    if (!mGpuPending) return;
+    mGpuPending = false;
+    wlr_egl* egl = wlr_gles2_renderer_get_egl(mRenderer);
+    EGLDisplay prevDisplay = eglGetCurrentDisplay();
+    EGLContext prevContext = eglGetCurrentContext();
+    EGLSurface prevDraw = eglGetCurrentSurface(EGL_DRAW), prevRead = eglGetCurrentSurface(EGL_READ);
+    if (!eglMakeCurrent(wlr_egl_get_display(egl), EGL_NO_SURFACE, EGL_NO_SURFACE, wlr_egl_get_context(egl))) return;
+    static auto finish = reinterpret_cast<void (*)()>(eglGetProcAddress("glFinish"));
+    if (finish) finish();
+    if (prevDisplay != EGL_NO_DISPLAY) eglMakeCurrent(prevDisplay, prevDraw, prevRead, prevContext);
+    else eglMakeCurrent(wlr_egl_get_display(egl), EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }
 
 void WaylandClients::framePresented() {

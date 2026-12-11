@@ -34,7 +34,7 @@ bool Shell::init(Host& host, ShellOptions const& options) {
     mHost = &host;
     mOptions = options;
 
-    mEngine = Engine::create(host.backend());
+    mEngine = host.createEngine();
     if (!mEngine) return false;
     uint64_t flags = options.screenshotPath.empty() ? 0 : SwapChain::CONFIG_READABLE;
     mSwapChain = host.createSwapChain(*mEngine, flags);

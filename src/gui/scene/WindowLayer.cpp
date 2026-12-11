@@ -111,11 +111,16 @@ WindowLayer::View& WindowLayer::createView(Gfx& gfx, Window const& w, Dock const
 }
 
 void WindowLayer::destroyView(Gfx& gfx, View& v) {
-    if (v.stripTex) gfx.engine().destroy(v.stripTex);
     for (auto& g : v.glyphs) g.destroy(gfx);
     v.title.destroy(gfx);
     gfx.destroyEntity(v.root);   // slab, shadow, buttons are children
     v.box.destroy(gfx.engine());
+    // then the material instances: Filament keeps committing live ones, and a texture they
+    // still name (the client's, freed later by the backend) must not outlive them
+    auto& engine = gfx.engine();
+    for (filament::MaterialInstance* mi : { v.miSlab, v.miContent, v.miStrip, v.miShadow, v.miBtn[0], v.miBtn[1], v.miBtn[2] })
+        if (mi) engine.destroy(mi);
+    if (v.stripTex) engine.destroy(v.stripTex);
 }
 
 Rect WindowLayer::visualRect(View const& v) const {
@@ -264,10 +269,15 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
         if (mBackend) {
             Texture* tex = mBackend->contentTexture(id);
             if (tex && tex != v.boundTex) {
+                // an sRGB texture decodes when sampled; a plain RGBA one (a buffer shared with the
+                // compositor on the GPU) holds the sRGB bytes as they are
+                float raw = tex->getFormat() == Texture::InternalFormat::RGBA8 ? 1.0f : 0.0f;
                 // the slab keeps a lit copy for the main view (what the glass cubes refract)
                 v.miSlab->setParameter("content", tex, gfx.sampler(false));
                 v.miSlab->setParameter("hasContent", 1.0f);
+                v.miSlab->setParameter("contentRaw", raw);
                 v.miContent->setParameter("image", tex, gfx.sampler(false));
+                v.miContent->setParameter("raw", raw);
                 if (!v.boundTex) gfx.setVisible(v.content, true);
                 v.boundTex = tex;
             }

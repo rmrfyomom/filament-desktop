@@ -1,5 +1,6 @@
 #include "Session.h"
 
+#include "GpuPlatform.h"
 #include "LinuxRasterizer.h"
 #include "WaylandClients.h"
 #include "Wlr.h"
@@ -14,9 +15,11 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <cstdio>
 #include <ctime>
 #include <unistd.h>
+#include <xf86drm.h>
 
 namespace fd {
 namespace {
@@ -25,6 +28,22 @@ double nowSeconds() {
     timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return double(ts.tv_sec) + double(ts.tv_nsec) * 1e-9;
+}
+
+// The GL renderer behind wlroots' renderer ("llvmpipe", "virgl", "AMD Radeon ...").
+std::string glRendererOf(wlr_renderer* renderer) {
+    if (!wlr_renderer_is_gles2(renderer)) return {};
+    wlr_egl* egl = wlr_gles2_renderer_get_egl(renderer);
+    EGLDisplay prevDisplay = eglGetCurrentDisplay();
+    EGLContext prevContext = eglGetCurrentContext();
+    EGLSurface prevDraw = eglGetCurrentSurface(EGL_DRAW), prevRead = eglGetCurrentSurface(EGL_READ);
+    if (!eglMakeCurrent(wlr_egl_get_display(egl), EGL_NO_SURFACE, EGL_NO_SURFACE, wlr_egl_get_context(egl))) return {};
+    auto getString = reinterpret_cast<unsigned char const* (*)(unsigned)>(eglGetProcAddress("glGetString"));
+    unsigned char const* name = getString ? getString(0x1F01 /* GL_RENDERER */) : nullptr;
+    std::string result = name ? reinterpret_cast<char const*>(name) : "";
+    if (prevDisplay != EGL_NO_DISPLAY) eglMakeCurrent(prevDisplay, prevDraw, prevRead, prevContext);
+    else eglMakeCurrent(wlr_egl_get_display(egl), EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    return result;
 }
 
 uint32_t shellMods(uint32_t m) {
@@ -65,6 +84,9 @@ Session::~Session() {
                          &mCursorMotionAbs, &mCursorButton, &mCursorAxis, &mCursorFrame, &mRequestCursor })
         l->disconnect();
     if (mDisplay) wl_display_destroy_clients(mDisplay);
+    if (mGpu)
+        for (auto& [buffer, image] : mOutputImages) mGpu->destroyImage(static_cast<EGLImageKHR>(image));
+    mOutputImages.clear();
     if (mXcursor) wlr_xcursor_manager_destroy(mXcursor);
     if (mCursor) wlr_cursor_destroy(mCursor);
     if (mBackend) wlr_backend_destroy(mBackend);
@@ -76,18 +98,40 @@ bool Session::start() {
     char const* q = getenv("FD_QUALITY");
     mLowQuality = q && std::strcmp(q, "low") == 0;
     if (char const* s = getenv("FD_SCALE")) mScale = std::max(0.5f, float(std::atof(s)));
-    // We composite our own frame (Filament renders it): a CPU renderer is all the output needs,
-    // and it gives every client shared-memory buffers we can read.
-    setenv("WLR_RENDERER", "pixman", 0);
+    // With a GPU, wlroots renders with OpenGL ES (window contents, cursors) and Filament draws
+    // into its buffers. Without one (software GL in a VM), the CPU path: pixman, shared memory.
+    char const* mode = getenv("FD_RENDER");
+    bool software = getenv("LIBGL_ALWAYS_SOFTWARE") || (mode && std::strcmp(mode, "cpu") == 0);
+    setenv("WLR_RENDERER", software ? "pixman" : "gles2", 0);
 
     mDisplay = wl_display_create();
     wl_event_loop* loop = wl_display_get_event_loop(mDisplay);
     mBackend = wlr_backend_autocreate(loop, &mSession);
     if (!mBackend) return false;
     mRenderer = wlr_renderer_autocreate(mBackend);
+    if (!mRenderer && !software) {
+        std::fprintf(stderr, "filament-desktop: no GPU renderer, rendering on the CPU\n");
+        setenv("WLR_RENDERER", "pixman", 1);
+        mRenderer = wlr_renderer_autocreate(mBackend);
+    }
     if (!mRenderer) return false;
     mAllocator = wlr_allocator_autocreate(mBackend, mRenderer);
     if (!mAllocator) return false;
+    std::string gl = glRendererOf(mRenderer);
+    // Mesa's software rasterizer behind a render node (a VM without 3D): the light profile
+    bool cpuGl = gl.find("llvmpipe") != std::string::npos || gl.find("softpipe") != std::string::npos;
+    if (cpuGl && !q) mLowQuality = true;
+    // A virtual GPU (virgl) may offer only OpenGL ES (on a Mac host, it is Metal underneath):
+    // apps that need desktop OpenGL (Ghostty) get Mesa's software GL instead
+    if (gl.find("virgl") != std::string::npos) setenv("FD_APP_SOFTWARE_GL", "1", 0);
+    if (wlr_renderer_is_gles2(mRenderer) && (mAllocator->buffer_caps & WLR_BUFFER_CAP_DMABUF)) {
+        char* node = drmGetRenderDeviceNameFromFd(wlr_renderer_get_drm_fd(mRenderer));
+        mGpu = std::make_unique<GpuPlatform>(node ? node : "");
+        std::printf("filament-desktop: rendering on the GPU (%s, %s)\n", node ? node : "default device", gl.c_str());
+        free(node);
+    } else {
+        std::printf("filament-desktop: rendering on the CPU (no dmabuf-capable GPU renderer)\n");
+    }
     mLayout = wlr_output_layout_create(mDisplay);
     mSeat = wlr_seat_create(mDisplay, "seat0");
 
@@ -247,13 +291,24 @@ Host::Output Session::output() const {
     return { w, h, float(w) / mScale, float(h) / mScale };
 }
 
-filament::SwapChain* Session::createSwapChain(filament::Engine& engine, uint64_t flags) {
-    // headless: Filament renders off screen, each frame is read back and presented by wlroots
+filament::Engine* Session::createEngine() {
+    if (!mGpu) return filament::Engine::create(backend());
     Output o = output();
-    return engine.createSwapChain(uint32_t(o.pixelW), uint32_t(o.pixelH), flags | filament::SwapChain::CONFIG_READABLE);
+    mGpu->setTarget(EGL_NO_IMAGE_KHR, o.pixelW, o.pixelH);   // the frame's size, before the first frame
+    return filament::Engine::Builder().backend(backend()).platform(mGpu.get()).build();
+}
+
+filament::SwapChain* Session::createSwapChain(filament::Engine& engine, uint64_t flags) {
+    // headless: Filament renders off screen; with a GPU, into the output's buffers (GpuPlatform),
+    // without one, each frame is read back and presented by wlroots
+    mEngine = &engine;
+    Output o = output();
+    if (!mGpu) flags |= filament::SwapChain::CONFIG_READABLE;
+    return engine.createSwapChain(uint32_t(o.pixelW), uint32_t(o.pixelH), flags);
 }
 
 void Session::frameRendered(filament::Engine& engine, filament::Renderer& renderer, int width, int height) {
+    if (mGpu) return;   // already on its way to the screen
     mEngine = &engine;
     size_t size = size_t(width) * height * 4;
     if (mFrame.size() != size) mFrame.resize(size);
@@ -277,7 +332,7 @@ std::string Session::resourceDir() const {
 std::unique_ptr<Rasterizer> Session::createRasterizer() { return createLinuxRasterizer(); }
 
 std::unique_ptr<ClientBackend> Session::createBackend(WindowManager& wm, Gfx& gfx, Rasterizer&) {
-    auto c = std::make_unique<WaylandClients>(mDisplay, mRenderer, mSeat, wm, gfx, mApps);
+    auto c = std::make_unique<WaylandClients>(mDisplay, mRenderer, mAllocator, mGpu.get(), mSeat, wm, gfx, mApps);
     mClients = c.get();
     return c;
 }
@@ -287,14 +342,31 @@ void Session::onFrame() {
     double now = nowSeconds();
     float dt = mLastFrame > 0 ? float(std::clamp(now - mLastFrame, 0.0, 1.0 / 15.0)) : 1.0f / 60.0f;
     mLastFrame = now;
-    mShell->frame(dt);
-    if (mEngine) {
-        // wait for this frame's pixels (software GL in a VM: the frame is rendered right here)
-        mEngine->flushAndWait();
-        mEngine->pumpMessageQueues();
+    if (mGpu) {
+        renderGpuFrame(dt);
+    } else {
+        mShell->frame(dt);
+        if (mEngine) {
+            // wait for this frame's pixels (software GL in a VM: the frame is rendered right here)
+            mEngine->flushAndWait();
+            mEngine->pumpMessageQueues();
+        }
+        present();
     }
-    present();
     if (mClients) mClients->framePresented();
+    if (getenv("FD_PERF")) {
+        // wall-clock frame rate and the time spent making a frame (FD_PERF=1)
+        ++mPerfFrames;
+        mPerfBusy += nowSeconds() - now;
+        if (now - mPerfStart >= 5.0) {
+            if (mPerfStart > 0)
+                std::printf("session: %.1f fps, %.1f ms per frame to render and present (%s)\n",
+                            mPerfFrames / (now - mPerfStart), mPerfBusy * 1000.0 / mPerfFrames, mGpu ? "GPU" : "CPU");
+            mPerfStart = now;
+            mPerfFrames = 0;
+            mPerfBusy = 0;
+        }
+    }
     if (mShell->quitRequested()) wl_display_terminate(mDisplay);
 }
 
@@ -326,6 +398,52 @@ void Session::present() {
     wlr_output_commit_state(mOutput, &st);
     wlr_output_state_finish(&st);
     if (tex) wlr_texture_destroy(tex);
+}
+
+void* Session::outputImage(wlr_buffer* buffer) {
+    if (mImagesOf != mOutput->swapchain) {
+        // a new swapchain (a new mode): its buffers are new too
+        for (auto& [b, image] : mOutputImages) mGpu->destroyImage(static_cast<EGLImageKHR>(image));
+        mOutputImages.clear();
+        mImagesOf = mOutput->swapchain;
+    }
+    for (auto& [b, image] : mOutputImages)
+        if (b == buffer) return image;
+    wlr_dmabuf_attributes dmabuf{};
+    if (!wlr_buffer_get_dmabuf(buffer, &dmabuf)) return nullptr;
+    EGLImageKHR image = mGpu->importDmabuf(dmabuf);
+    if (image == EGL_NO_IMAGE_KHR) return nullptr;
+    mOutputImages.push_back({ buffer, image });
+    return image;
+}
+
+void Session::renderGpuFrame(float dt) {
+    wlr_output_state st;
+    wlr_output_state_init(&st);
+    wlr_buffer* buffer = nullptr;
+    if (wlr_output_configure_primary_swapchain(mOutput, &st, &mOutput->swapchain))
+        buffer = wlr_swapchain_acquire(mOutput->swapchain);
+    void* image = buffer ? outputImage(buffer) : nullptr;
+    mGpu->setTarget(image ? static_cast<EGLImageKHR>(image) : EGL_NO_IMAGE_KHR, mOutput->width, mOutput->height);
+
+    mShell->frame(dt);   // Filament renders, and copies the frame into the buffer (GpuPlatform::commit)
+    if (mEngine) {
+        mEngine->flushAndWait();   // the frame is on the GPU and done
+        mEngine->pumpMessageQueues();
+    }
+    if (buffer && mGpu->targetWritten()) {
+        // the cursor, if the output has no cursor plane for it
+        if (wlr_render_pass* pass = wlr_renderer_begin_buffer_pass(mRenderer, buffer, nullptr)) {
+            wlr_output_add_software_cursors_to_render_pass(mOutput, pass, nullptr);
+            wlr_render_pass_submit(pass);
+        }
+        wlr_output_state_set_buffer(&st, buffer);
+        wlr_output_commit_state(mOutput, &st);
+    } else {
+        wlr_output_schedule_frame(mOutput);   // nothing drawn this time: try again
+    }
+    if (buffer) wlr_buffer_unlock(buffer);
+    wlr_output_state_finish(&st);
 }
 
 void Session::run(Shell& shell) {

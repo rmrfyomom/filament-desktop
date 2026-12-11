@@ -10,6 +10,8 @@
 #include <vector>
 
 struct wl_display;
+struct wlr_allocator;
+struct wlr_buffer;
 struct wlr_renderer;
 struct wlr_seat;
 struct wlr_xdg_toplevel;
@@ -22,6 +24,7 @@ namespace filament { class Texture; }
 namespace fd {
 
 class Gfx;
+class GpuPlatform;
 class WindowManager;
 
 // The Wayland side of the compositor: real clients behind the shell's ClientBackend interface.
@@ -29,13 +32,17 @@ class WindowManager;
 //    fullscreen / maximize / minimize requests and client-side move / resize;
 //  - every frame, each window whose surfaces changed has its surface tree (the toplevel, its
 //    subsurfaces and popups) composited into one picture of its window geometry, which goes
-//    into a Filament texture the shell shows pixel for pixel;
+//    into a Filament texture the shell shows pixel for pixel. With a GPU, wlroots composites
+//    into a GPU buffer that Filament samples directly (clients hand over dmabufs: nothing
+//    passes through the CPU); without one, shared-memory pixels are blended with pixman and
+//    uploaded;
 //  - pointer and keyboard input arrive from the shell in surface coordinates and go out
 //    through the seat; the clipboard and server-side decorations are negotiated here.
 class WaylandClients final : public ClientBackend {
 public:
-    WaylandClients(wl_display* display, wlr_renderer* renderer, wlr_seat* seat, WindowManager& wm, Gfx& gfx,
-                   std::vector<AppInfo> apps);
+    // gpu / allocator: the GPU path (nullptr: shared memory and the CPU)
+    WaylandClients(wl_display* display, wlr_renderer* renderer, wlr_allocator* allocator, GpuPlatform* gpu,
+                   wlr_seat* seat, WindowManager& wm, Gfx& gfx, std::vector<AppInfo> apps);
     ~WaylandClients() override;
 
     void dispatch() override;
@@ -62,10 +69,18 @@ private:
     void onMap(Toplevel& t);
     void onUnmap(Toplevel& t);
     void composite(Toplevel& t);
+    bool compositeCpu(Toplevel& t, int width, int height, int scale);
+    bool compositeGpu(Toplevel& t, int width, int height, int scale);
+    void retireContent(Toplevel& t);
+    void finishGpuWork();
     Toplevel* find(WindowId id);
     std::string dockIdFor(std::string const& waylandAppId) const;
     void applyDecoration(Toplevel& t);
 
+    wlr_renderer* mRenderer;
+    wlr_allocator* mAllocator;
+    GpuPlatform* mGpu;
+    bool mGpuPending = false;   // composited this frame: wait before Filament samples it
     wlr_seat* mSeat;
     WindowManager& mWm;
     Gfx& mGfx;
@@ -75,7 +90,13 @@ private:
     Listener mNewToplevel, mNewPopup, mNewDecoration, mSetSelection, mSetPrimary;
     std::vector<std::unique_ptr<Toplevel>> mToplevels;
     std::vector<std::unique_ptr<Popup>> mPopups;
-    std::vector<std::pair<filament::Texture*, int>> mRetired;   // textures kept until no longer drawn
+    struct Retired {
+        filament::Texture* tex = nullptr;
+        wlr_buffer* buffer = nullptr;   // GPU path: the window's buffer and its EGL image
+        void* image = nullptr;
+        int frames = 0;
+    };
+    std::vector<Retired> mRetired;   // kept until no longer drawn
     std::vector<std::string> mPendingLaunches;                   // dock ids, oldest first
 };
 

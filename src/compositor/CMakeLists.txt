@@ -26,6 +26,8 @@ target_compile_definitions(filament-desktop PRIVATE WLR_USE_UNSTABLE)
 target_compile_options(filament-desktop PRIVATE -Wall -Wno-unused-parameter -Wno-deprecated-declarations
     -Wno-c99-designator -Wno-missing-field-initializers)
 target_link_libraries(filament-desktop PRIVATE fd_gui PkgConfig::COMPOSITOR_DEPS)
+# GpuPlatform derives from Filament's EGL platform, which is built without RTTI
+set_source_files_properties(GpuPlatform.cpp PROPERTIES COMPILE_OPTIONS -fno-rtti)
 
 include(GNUInstallDirs)
 install(TARGETS filament-desktop RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

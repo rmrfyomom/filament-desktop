@@ -4,6 +4,8 @@
 // writes its output untouched, the screen receives the client's original bytes. When the
 // window is settled the quad is exactly one texel per device pixel, so filtering changes
 // nothing either. The bottom corners are rounded to the slab's radius.
+// `raw`: the texture is plain RGBA holding the sRGB bytes undecoded (a GPU buffer shared with
+// the compositor): they go to the screen as they are.
 material {
     name : Content,
     shadingModel : unlit,
@@ -14,7 +16,8 @@ material {
         { type : float2, name : sizePx },     // quad size in device pixels
         { type : float,  name : radiusPx },   // bottom corner radius in device pixels
         { type : float,  name : gain },       // 1 (kept for exposure compensation)
-        { type : float,  name : opacity }
+        { type : float,  name : opacity },
+        { type : float,  name : raw }         // 1: sRGB bytes in a plain RGBA texture
     ],
     requires : [ uv0 ]
 }
@@ -31,7 +34,8 @@ fragment {
         prepareMaterial(material);
         float2 uv = getUV0();
         float4 c = texture(materialParams_image, uv);   // premultiplied, rgb decoded to linear
-        float3 rgb = encodeSrgb(c.rgb / max(c.a, 1e-4));
+        float3 rgb = c.rgb / max(c.a, 1e-4);
+        if (materialParams.raw < 0.5) rgb = encodeSrgb(rgb);
         // rounded bottom corners (uv.y = 0 is the bottom edge)
         float2 p = uv * materialParams.sizePx;
         float r = materialParams.radiusPx;

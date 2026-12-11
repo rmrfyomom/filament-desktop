@@ -7,6 +7,7 @@ material {
     parameters : [
         { type : sampler2d, name : content },
         { type : float,  name : hasContent },
+        { type : float,  name : contentRaw },     // 1: sRGB bytes in a plain RGBA texture
         { type : float2, name : size },           // slab width/height in world units
         { type : float,  name : titleHeight },    // world units
         { type : float3, name : bodyColor },
@@ -18,6 +19,12 @@ material {
 }
 
 fragment {
+    float3 decodeSrgb(float3 c) {
+        float3 lo = c / 12.92;
+        float3 hi = pow((c + 0.055) / 1.055, float3(2.4));
+        return mix(lo, hi, step(float3(0.04045), c));
+    }
+
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
         float2 uv = getUV0();
@@ -37,6 +44,7 @@ fragment {
                 // the content area, under the title bar; texture rows run top-down too
                 float2 cuv = float2(uv.x, (fromTop - th) / max(materialParams.size.y - th, 0.001));
                 float4 c = texture(materialParams_content, cuv);
+                if (materialParams.contentRaw > 0.5) c.rgb = decodeSrgb(c.rgb / max(c.a, 1e-4)) * c.a;
                 col = mix(col, c.rgb, c.a);
             }
             rough = mix(0.6, 0.35, inTitle);

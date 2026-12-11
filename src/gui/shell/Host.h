@@ -29,9 +29,11 @@ public:
 
     // ---- rendering
     virtual filament::Engine::Backend backend() const = 0;
+    // A host may bring its own Filament platform (the compositor renders into scanout buffers).
+    virtual filament::Engine* createEngine() { return filament::Engine::create(backend()); }
     virtual filament::SwapChain* createSwapChain(filament::Engine& engine, uint64_t flags) = 0;
     // Called after each rendered frame, inside beginFrame/endFrame: hosts that composite the
-    // shell's picture themselves (the Linux compositor) read it back here.
+    // shell's picture themselves (the Linux compositor without a GPU) read it back here.
     virtual void frameRendered(filament::Engine& engine, filament::Renderer& renderer, int width, int height) {}
     // A slower machine (software rendering in a VM): drop the costly effects.
     virtual bool lowQuality() const { return false; }
