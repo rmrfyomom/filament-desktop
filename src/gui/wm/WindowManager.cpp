@@ -85,6 +85,22 @@ void WindowManager::resize(WindowId id, Rect r) {
     bump();
 }
 
+void WindowManager::adoptSize(WindowId id, float w, float h) {
+    Window* win = find(id);
+    if (!win || (win->rect.w == w && win->rect.h == h)) return;
+    win->rect.w = w;
+    win->rect.h = h;
+    bump();
+}
+
+void WindowManager::setTitle(WindowId id, std::string const& title) {
+    if (Window* w = find(id); w && w->title != title) { w->title = title; bump(); }
+}
+
+void WindowManager::setAppId(WindowId id, std::string const& appId) {
+    if (Window* w = find(id); w && w->appId != appId) { w->appId = appId; bump(); }
+}
+
 void WindowManager::setMinimized(WindowId id, bool minimized) {
     Window* w = find(id);
     if (!w || w->minimized == minimized) return;

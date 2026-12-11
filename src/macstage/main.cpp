@@ -1,4 +1,6 @@
-#include "app/Shell.h"
+#include "MacHost.h"
+#include "shell/Options.h"
+#include "shell/Shell.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_metal.h>
@@ -13,6 +15,57 @@
 // Usage:
 //   FilamentDesktop [--size WxH] [--fullscreen] [--launch app[:fullscreen]]... [--autoplay]
 //                   [--screenshot out.png [--at t1,t2,...] [--quit]]
+namespace {
+
+uint32_t modsOf(SDL_Keymod m) {
+    return (m & SDL_KMOD_SHIFT ? fd::kModShift : 0) | (m & SDL_KMOD_CTRL ? fd::kModCtrl : 0) |
+           (m & SDL_KMOD_ALT ? fd::kModAlt : 0) | (m & SDL_KMOD_GUI ? fd::kModSuper : 0);
+}
+
+uint32_t keyOf(SDL_Keycode k) {
+    switch (k) {
+        case SDLK_LEFT: return fd::kKeyLeft;
+        case SDLK_RIGHT: return fd::kKeyRight;
+        case SDLK_UP: return fd::kKeyUp;
+        case SDLK_DOWN: return fd::kKeyDown;
+        case SDLK_ESCAPE: return fd::kKeyEscape;
+        case SDLK_RETURN: return fd::kKeyReturn;
+        case SDLK_TAB: return fd::kKeyTab;
+        case SDLK_BACKSPACE: return fd::kKeyBackspace;
+        case SDLK_KP_PLUS: return fd::kKeyKpPlus;
+        case SDLK_KP_MINUS: return fd::kKeyKpMinus;
+        case SDLK_KP_0: return fd::kKeyKp0;
+        default: return k < 0x80 ? uint32_t(k) : fd::kKeyOther;   // SDL keycodes are ASCII for printable keys
+    }
+}
+
+uint32_t buttonOf(Uint8 b) {
+    return b == SDL_BUTTON_RIGHT ? fd::kButtonRight : b == SDL_BUTTON_MIDDLE ? fd::kButtonMiddle : fd::kButtonLeft;
+}
+
+// SDL events -> the shell's input.
+void handleEvent(fd::Shell& shell, SDL_Event const& e) {
+    switch (e.type) {
+        case SDL_EVENT_QUIT: shell.key({ 'q', fd::kModSuper, 0, true }); break;
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        case SDL_EVENT_WINDOW_RESIZED: shell.outputChanged(); break;
+        case SDL_EVENT_MOUSE_MOTION: shell.pointerMotion(e.motion.x, e.motion.y); break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            shell.pointerButton(buttonOf(e.button.button), e.type == SDL_EVENT_MOUSE_BUTTON_DOWN, modsOf(SDL_GetModState()));
+            break;
+        case SDL_EVENT_MOUSE_WHEEL: shell.pointerAxis(-e.wheel.x * 10.0f, -e.wheel.y * 10.0f); break;
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE: shell.pointerLeave(); break;
+        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_KEY_UP:
+            shell.key({ keyOf(e.key.key), modsOf(e.key.mod), uint32_t(e.key.scancode), e.type == SDL_EVENT_KEY_DOWN });
+            break;
+        default: break;
+    }
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
     // Filament reports failed checks as exceptions (possibly on its render thread): say why
     // before aborting.
@@ -25,29 +78,13 @@ int main(int argc, char** argv) {
         std::fflush(stderr);
         std::abort();
     });
-    fd::ShellOptions options;
+    std::vector<std::string> rest;
+    fd::ShellOptions options = fd::parseShellOptions(argc, argv, rest);
     int reqW = 0, reqH = 0;
     bool hostFullscreen = false;
-    for (int i = 1; i < argc; ++i) {
-        std::string a = argv[i];
-        if (a == "--autoplay") options.autoplay = true;
-        else if (a == "--quit") options.quitAfterScreenshot = true;
-        else if (a == "--screenshot" && i + 1 < argc) options.screenshotPath = argv[++i];
-        else if (a == "--at" && i + 1 < argc) {
-            // comma separated list of times in seconds
-            options.screenshotAt.clear();
-            std::string list = argv[++i];
-            size_t pos = 0;
-            while (pos <= list.size()) {
-                size_t next = list.find(',', pos);
-                if (next == std::string::npos) next = list.size();
-                options.screenshotAt.push_back(float(std::atof(list.substr(pos, next - pos).c_str())));
-                pos = next + 1;
-            }
-        }
-        else if (a == "--size" && i + 1 < argc) std::sscanf(argv[++i], "%dx%d", &reqW, &reqH);
-        else if (a == "--fullscreen") hostFullscreen = true;          // the desktop itself, on this Mac
-        else if (a == "--launch" && i + 1 < argc) options.launch.push_back(argv[++i]);   // app id[:fullscreen]
+    for (size_t i = 0; i < rest.size(); ++i) {
+        if (rest[i] == "--size" && i + 1 < rest.size()) std::sscanf(rest[++i].c_str(), "%dx%d", &reqW, &reqH);
+        else if (rest[i] == "--fullscreen") hostFullscreen = true;   // the desktop itself, on this Mac
     }
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -75,8 +112,9 @@ int main(int argc, char** argv) {
     SDL_MetalView metalView = SDL_Metal_CreateView(window);
     void* layer = SDL_Metal_GetLayer(metalView);
 
+    fd::MacHost host(window, layer);
     fd::Shell shell;
-    if (!shell.init(window, layer, options)) {
+    if (!shell.init(host, options)) {
         std::fprintf(stderr, "failed to initialise the renderer\n");
         return 1;
     }
@@ -85,7 +123,7 @@ int main(int argc, char** argv) {
     while (!shell.quitRequested()) {
         Uint64 frameStart = SDL_GetTicksNS();
         SDL_Event e;
-        while (SDL_PollEvent(&e)) shell.handleEvent(e);
+        while (SDL_PollEvent(&e)) handleEvent(shell, e);
         Uint64 now = SDL_GetTicksNS();
         float dt = std::min(float(double(now - last) * 1e-9), 1.0f / 15.0f);
         last = now;

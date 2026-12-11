@@ -1,6 +1,5 @@
-#include "app/Shell.h"
+#include "shell/Shell.h"
 
-#include "compositor/MockBackend.h"
 
 #include <filament/Camera.h>
 #include <filament/ColorGrading.h>
@@ -16,6 +15,7 @@
 
 #include <atomic>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <cstdio>
@@ -30,40 +30,15 @@ namespace fd {
 // PBR Neutral keeps UI colours faithful; the scene's light levels are tuned for exposure ~1.
 constexpr float kExposure = 1.15f;
 
-std::vector<AppInfo> mockApps() {
-    // Linux apps, with the icons a Linux desktop shows (Papirus theme, see
-    // scripts/fetch-icons.sh). Paths are relative to the resource folder; missing icons fall
-    // back to generated art from the symbol and colours.
-    return {
-        // id, name, fallback symbol + colours + shape, default window size, icon
-        { "files", "Files", "folder.fill", 0x79c2ff, 0x2f74f0, IconShape::RoundedSquare, 820, 520, "icons/files.svg" },
-        { "chrome", "Google Chrome", "globe.americas.fill", 0x6ee7d8, 0x1f9e8f, IconShape::Circle, 1000, 620,
-          "icons/chrome.svg" },
-        { "firefox", "Firefox", "flame.fill", 0xffb36b, 0xe8590c, IconShape::Circle, 1000, 620, "icons/firefox.svg" },
-        { "ghostty", "Ghostty", "terminal.fill", 0x5b6474, 0x1c2030, IconShape::Squircle, 720, 460, "icons/ghostty.svg" },
-        { "vscode", "Visual Studio Code", "chevron.left.forwardslash.chevron.right", 0x8fd0ff, 0x1d63ed,
-          IconShape::RoundedSquare, 1000, 640, "icons/vscode.svg" },
-        { "docker", "Docker", "shippingbox.fill", 0x8fd0ff, 0x1d63ed, IconShape::Circle, 900, 560, "icons/docker.svg" },
-        { "obsidian", "Obsidian", "diamond.fill", 0xb79cff, 0x6c3fd1, IconShape::Hexagon, 880, 580, "icons/obsidian.svg" },
-        { "blender", "Blender", "circle.circle.fill", 0xffb36b, 0xe87d0d, IconShape::Circle, 1000, 620,
-          "icons/blender.svg" },
-        { "spotify", "Spotify", "music.note", 0x8af5a8, 0x1fb954, IconShape::Circle, 760, 480, "icons/spotify.svg" },
-        { "discord", "Discord", "message.fill", 0x9aa5ff, 0x5865f2, IconShape::Circle, 900, 600, "icons/discord.svg" },
-        { "telegram", "Telegram", "paperplane.fill", 0x8fd0ff, 0x2aa1da, IconShape::Circle, 760, 560,
-          "icons/telegram.svg" },
-        { "settings", "Settings", "gearshape.fill", 0xc3c7d2, 0x6b7184, IconShape::Bare, 700, 500, "icons/settings.svg" },
-        { "trash", "Trash", "trash.fill", 0xdfe3ea, 0x9aa1b1, IconShape::Bare, 640, 420, "icons/trash.svg" },
-    };
-}
-
-bool Shell::init(SDL_Window* window, void* nativeLayer, ShellOptions const& options) {
-    mWindow = window;
+bool Shell::init(Host& host, ShellOptions const& options) {
+    mHost = &host;
     mOptions = options;
 
-    mEngine = Engine::create(Engine::Backend::METAL);
+    mEngine = Engine::create(host.backend());
     if (!mEngine) return false;
     uint64_t flags = options.screenshotPath.empty() ? 0 : SwapChain::CONFIG_READABLE;
-    mSwapChain = mEngine->createSwapChain(nativeLayer, flags);
+    mSwapChain = host.createSwapChain(*mEngine, flags);
+    if (!mSwapChain) return false;
     mRenderer = mEngine->createRenderer();
     mScene = mEngine->createScene();
     mView = mEngine->createView();
@@ -72,9 +47,8 @@ bool Shell::init(SDL_Window* window, void* nativeLayer, ShellOptions const& opti
     mView->setScene(mScene);
     mView->setCamera(mCamera);
 
-    char const* base = SDL_GetBasePath();
-    std::string resources = base ? base : ".";
-    mRaster = createPlatformRasterizer();
+    std::string resources = host.resourceDir();
+    mRaster = host.createRasterizer();
     mGfx = std::make_unique<Gfx>(*mEngine, *mScene, resources, *mRaster);
     mOverlayScene = mEngine->createScene();
     mOverlayView = mEngine->createView();
@@ -89,7 +63,37 @@ bool Shell::init(SDL_Window* window, void* nativeLayer, ShellOptions const& opti
     setupView();
     resize();
 
-    mBackend = std::make_unique<MockBackend>(mWm, *mGfx, *mRaster, resources);
+    mBackend = host.createBackend(mWm, *mGfx, *mRaster);
+    ClientBackend::ShellLink link;
+    link.titleHeight = WindowLayer::kTitleH;
+    link.surfaceSize = [this](WindowId id, float w, float h) {
+        Window const* win = mWm.find(id);
+        float title = win && win->fullscreen ? 0.0f : WindowLayer::kTitleH;
+        mWm.adoptSize(id, w, h + title);
+    };
+    link.beginMove = [this](WindowId id) {
+        Window const* w = mWm.find(id);
+        if (!w || w->fullscreen || mDrag != Drag::None) return;
+        mDrag = Drag::Move;
+        mDragWindow = id;
+        mGrabX = mPointerX - w->rect.x;
+        mGrabY = mPointerY - w->rect.y;
+        mPointerGrab = kNoWindow;   // the shell drives the pointer now
+        mWindows.setInteractive(id);
+    };
+    link.beginResize = [this](WindowId id, int edges) {
+        Window const* w = mWm.find(id);
+        if (!w || w->fullscreen || mDrag != Drag::None) return;
+        mDrag = Drag::Resize;
+        mDragWindow = id;
+        mResizeEdges = edges;
+        mResizeStart = w->rect;
+        mGrabX = mPointerX;
+        mGrabY = mPointerY;
+        mPointerGrab = kNoWindow;
+        mWindows.setInteractive(id);
+    };
+    mBackend->setShellLink(link);
     mBackend->setPreferDark(mTheme.kind == Theme::Kind::Dark);
     mWm.setHooks({
         // clients get the content area: the title bar is drawn by us (server-side decoration)
@@ -102,9 +106,11 @@ bool Shell::init(SDL_Window* window, void* nativeLayer, ShellOptions const& opti
         .requestClose = [this](WindowId id) { mBackend->requestClose(id); },
     });
 
-    mApps = mockApps();
+    mApps = host.apps();
+    // relative icon files live in the resources; bare names are icon-theme names (Linux)
     for (auto& app : mApps)
-        if (!app.iconPath.empty() && app.iconPath[0] != '/' && app.iconPath[0] != '@')
+        if (!app.iconPath.empty() && app.iconPath[0] != '/' && app.iconPath[0] != '@' &&
+            app.iconPath.find('/') != std::string::npos)
             app.iconPath = resources + "/" + app.iconPath;
     mEnv.create(*mGfx, mTheme);
     mScene->setIndirectLight(mEnv.indirectLight());
@@ -124,11 +130,6 @@ bool Shell::init(SDL_Window* window, void* nativeLayer, ShellOptions const& opti
             mBackend->launch(app);
         }
     }
-
-    SDL_SystemCursor ids[] = { SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_POINTER, SDL_SYSTEM_CURSOR_EW_RESIZE,
-                               SDL_SYSTEM_CURSOR_NS_RESIZE, SDL_SYSTEM_CURSOR_NWSE_RESIZE, SDL_SYSTEM_CURSOR_NESW_RESIZE,
-                               SDL_SYSTEM_CURSOR_MOVE, SDL_SYSTEM_CURSOR_DEFAULT };
-    for (int i = 0; i < 8; ++i) mCursors[i] = SDL_CreateSystemCursor(ids[i]);
     return true;
 }
 
@@ -172,8 +173,11 @@ void Shell::setupView() {
     v.setAntiAliasing(View::AntiAliasing::NONE);
     v.setMultiSampleAntiAliasingOptions({ .enabled = false });
 
+    // Software rendering (a VM without a GPU): no ambient occlusion, bloom or soft shadows.
+    bool low = mHost->lowQuality();
+
     View::AmbientOcclusionOptions ao;
-    ao.enabled = true;
+    ao.enabled = !low;
     ao.radius = 1.2f;
     ao.intensity = 0.8f;
     ao.power = 1.2f;
@@ -181,7 +185,7 @@ void Shell::setupView() {
     v.setAmbientOcclusionOptions(ao);
 
     View::BloomOptions bloom;
-    bloom.enabled = true;
+    bloom.enabled = !low;
     bloom.strength = 0.04f;
     bloom.resolution = 512;
     bloom.levels = 7;
@@ -191,6 +195,7 @@ void Shell::setupView() {
 
     applyFog();
 
+    v.setShadowingEnabled(!low);
     v.setShadowType(View::ShadowType::PCSS);
     View::SoftShadowOptions soft;
     soft.penumbraScale = 2.5f;
@@ -211,10 +216,10 @@ void Shell::setupView() {
 }
 
 void Shell::resize() {
-    int pw = 0, ph = 0, lw = 0, lh = 0;
-    SDL_GetWindowSizeInPixels(mWindow, &pw, &ph);
-    SDL_GetWindowSize(mWindow, &lw, &lh);
-    float dpr = lw > 0 ? float(pw) / float(lw) : 1.0f;
+    Host::Output out = mHost->output();
+    int pw = out.pixelW, ph = out.pixelH;
+    float lw = out.pointW, lh = out.pointH;
+    float dpr = lw > 0 ? float(pw) / lw : 1.0f;
     float s = mUiScale.value;
     mScreen.update(float(lw) / s, float(lh) / s, dpr * s);
     // rasterize text for where the scale is heading, not every animation step
@@ -225,9 +230,13 @@ void Shell::resize() {
         mView->setViewport({ 0, 0, uint32_t(pw), uint32_t(ph) });
         mOverlayView->setViewport({ 0, 0, uint32_t(pw), uint32_t(ph) });
         // Full-scene supersampling on low-density displays (Retina is already dense enough).
+        // Supersampling on low-density displays; on a slow (software-rendered) machine the 3D
+        // scene renders at 3/4 resolution instead. Window content (the overlay view) is
+        // always drawn at native resolution, so apps stay pixel-exact either way.
         View::DynamicResolutionOptions dr;
-        dr.enabled = dpr < 1.5f;
-        dr.minScale = dr.maxScale = { 1.5f, 1.5f };
+        float scale = mHost->lowQuality() ? 0.75f : 1.5f;
+        dr.enabled = mHost->lowQuality() || dpr < 1.5f;
+        dr.minScale = dr.maxScale = { scale, scale };
         dr.homogeneousScaling = true;
         dr.quality = View::QualityLevel::HIGH;
         mView->setDynamicResolutionOptions(dr);
@@ -257,31 +266,105 @@ bool Shell::fullscreenOnTop() const {
 
 // ---- input ----------------------------------------------------------------------------------
 
-void Shell::handleEvent(SDL_Event const& e) {
-    switch (e.type) {
-        case SDL_EVENT_QUIT: mQuit = true; break;
-        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-        case SDL_EVENT_WINDOW_RESIZED: resize(); updateWorkArea(); break;
-        case SDL_EVENT_MOUSE_MOTION: onPointerMove(e.motion.x / mUiScale.value, e.motion.y / mUiScale.value); break;
-        case SDL_EVENT_MOUSE_BUTTON_DOWN:
-            if (e.button.button == SDL_BUTTON_LEFT)
-                onPointerDown(e.button.x / mUiScale.value, e.button.y / mUiScale.value, e.button.clicks);
-            break;
-        case SDL_EVENT_MOUSE_BUTTON_UP:
-            if (e.button.button == SDL_BUTTON_LEFT) onPointerUp();
-            break;
-        case SDL_EVENT_WINDOW_MOUSE_LEAVE:
-            mDock.clearPointer();
-            mTopBar.setPointer(-1, -1);
-            break;
-        case SDL_EVENT_KEY_DOWN: onKey(e.key); break;
-        default: break;
+void Shell::outputChanged() {
+    resize();
+    updateWorkArea();
+    mWm.fitToWorkArea();
+}
+
+void Shell::pointerMotion(float x, float y) {
+    onPointerMove(x / mUiScale.value, y / mUiScale.value);
+}
+
+void Shell::pointerButton(uint32_t button, bool pressed, uint32_t mods) {
+    float x = mPointerX, y = mPointerY;
+    if (pressed) mButtonsDown |= 1u << (button & 31);
+    else mButtonsDown &= ~(1u << (button & 31));
+    if (button != kButtonLeft) {
+        // other buttons only matter to clients (context menus, middle-click paste)
+        WindowId target = mPointerGrab ? mPointerGrab : mPointerFocus;
+        if (target) {
+            if (pressed && !mPointerGrab) mPointerGrab = target;
+            mBackend->pointerButton(target, button, pressed);
+        }
+        if (!mButtonsDown) mPointerGrab = kNoWindow;
+        return;
     }
+    if (pressed) {
+        // count clicks: quick presses close together make a double-click
+        double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        bool again = now - mLastClickTime < 0.4 && std::abs(x - mLastClickX) < 5 && std::abs(y - mLastClickY) < 5;
+        mClicks = again ? mClicks + 1 : 1;
+        mLastClickTime = now;
+        mLastClickX = x;
+        mLastClickY = y;
+        onPointerDown(x, y, mClicks, mods);
+    } else {
+        onPointerUp();
+    }
+}
+
+void Shell::pointerAxis(float dx, float dy) {
+    WindowId target = mPointerGrab ? mPointerGrab : mPointerFocus;
+    if (target) mBackend->pointerAxis(target, dx, dy);
+}
+
+void Shell::pointerLeave() {
+    mDock.clearPointer();
+    mTopBar.setPointer(-1, -1);
+    if (mPointerFocus && !mPointerGrab) {
+        mBackend->pointerLeave(mPointerFocus);
+        mPointerFocus = kNoWindow;
+    }
+}
+
+void Shell::key(KeyEvent const& k) {
+    if (k.pressed && onShortcut(k)) {
+        mKeysTaken.push_back(k.code);   // its release stays with the shell too
+        return;
+    }
+    auto taken = std::find(mKeysTaken.begin(), mKeysTaken.end(), k.code);
+    if (!k.pressed && taken != mKeysTaken.end()) {
+        mKeysTaken.erase(taken);
+        return;
+    }
+    if (WindowId f = mWm.focused()) mBackend->key(f, k.code, k.pressed);
+}
+
+bool Shell::contentPoint(WindowId id, float x, float y, float& sx, float& sy) const {
+    Window const* w = mWm.find(id);
+    if (!w) return false;
+    float title = w->fullscreen ? 0.0f : WindowLayer::kTitleH;
+    sx = x - w->rect.x;
+    sy = y - w->rect.y - title;
+    return true;
+}
+
+void Shell::forwardPointer(float x, float y) {
+    // a button held in a client: it keeps getting the pointer wherever it goes
+    float sx, sy;
+    if (mPointerGrab) {
+        if (contentPoint(mPointerGrab, x, y, sx, sy)) mBackend->pointerMotion(mPointerGrab, sx, sy);
+        return;
+    }
+    WindowLayer::Hit wh = mDrag == Drag::None ? mWindows.hitTest(x, y, mWm) : WindowLayer::Hit{};
+    bool overChrome = !fullscreenOnTop() && (mTopBar.hitTest(x, y).kind != TopBar::Hit::None || mDock.hitTest(x, y).any());
+    WindowId over = !overChrome && wh.part == WindowLayer::Part::Content ? wh.id : kNoWindow;
+    if (over != mPointerFocus) {
+        if (mPointerFocus) mBackend->pointerLeave(mPointerFocus);
+        mPointerFocus = over;
+        mCursorIndex = -1;   // the client sets its own cursor inside; ours again outside
+        if (over && contentPoint(over, x, y, sx, sy)) mBackend->pointerEnter(over, sx, sy);
+        return;
+    }
+    if (over && contentPoint(over, x, y, sx, sy)) mBackend->pointerMotion(over, sx, sy);
 }
 
 void Shell::onPointerMove(float x, float y) {
     mPointerX = x;
     mPointerY = y;
+    forwardPointer(x, y);
+    if (mPointerGrab) return;   // dragging inside a client: the desktop doesn't react
     if (mDrag == Drag::Move) {
         mWm.move(mDragWindow, x - mGrabX, y - mGrabY);
         return;
@@ -323,17 +406,10 @@ void Shell::onPointerMove(float x, float y) {
     // the dock magnifies even under windows' shadows, but not while a window is grabbed
     if (!fsTop) mDock.setPointer(x, y);
     if (overChrome || dh.item >= 0) updateCursor({});
-    else updateCursor(wh);
-
-    if (wh.id != kNoWindow && wh.part == WindowLayer::Part::Content) {
-        Window const* w = mWm.find(wh.id);
-        Rect r = w ? w->rect : Rect{};
-        float title = w && w->fullscreen ? 0.0f : WindowLayer::kTitleH;
-        mBackend->pointerMotion(wh.id, x - r.x, y - r.y - title);
-    }
+    else if (wh.part != WindowLayer::Part::Content) updateCursor(wh);   // over content, the client picks it
 }
 
-void Shell::onPointerDown(float x, float y, int clicks) {
+void Shell::onPointerDown(float x, float y, int clicks, uint32_t mods) {
     bool fsTop = fullscreenOnTop();   // menu bar and dock are covered by a fullscreen window
     // 1. menu bar
     TopBar::Hit th = fsTop ? TopBar::Hit{} : mTopBar.hitTest(x, y);
@@ -347,7 +423,7 @@ void Shell::onPointerDown(float x, float y, int clicks) {
     // 2. dock + corner cube
     Dock::Hit dh = fsTop ? Dock::Hit{} : mDock.hitTest(x, y);
     if (dh.item >= 0) {
-        if (SDL_GetModState() & SDL_KMOD_ALT) {
+        if (mods & kModAlt) {
             // ⌥-click: start a new window of the app fullscreen, as a game would
             AppInfo app = mApps[size_t(dh.item)];
             app.fullscreen = true;
@@ -392,7 +468,8 @@ void Shell::onPointerDown(float x, float y, int clicks) {
                 break;
             case WindowLayer::Part::Content:
                 mWm.focus(wh.id);
-                mBackend->pointerButton(wh.id, 0x110 /* BTN_LEFT */, true);
+                mPointerGrab = wh.id;   // implicit grab until the button is released
+                mBackend->pointerButton(wh.id, kButtonLeft, true);
                 break;
             default: break;
         }
@@ -403,46 +480,51 @@ void Shell::onPointerDown(float x, float y, int clicks) {
 }
 
 void Shell::onPointerUp() {
-    if (mDrag == Drag::None && mWm.focused() != kNoWindow)
-        mBackend->pointerButton(mWm.focused(), 0x110, false);
+    if (mPointerGrab) {
+        mBackend->pointerButton(mPointerGrab, kButtonLeft, false);
+        if (!(mButtonsDown & ~(1u << (kButtonLeft & 31)))) mPointerGrab = kNoWindow;
+        forwardPointer(mPointerX, mPointerY);   // the pointer may be over another surface now
+    }
     mDrag = Drag::None;
     mDragWindow = kNoWindow;
     mWindows.setInteractive(kNoWindow);
 }
 
-void Shell::onKey(SDL_KeyboardEvent const& k) {
-    bool cmd = k.mod & SDL_KMOD_GUI;
-    bool ctrl = k.mod & SDL_KMOD_CTRL;
+bool Shell::onShortcut(KeyEvent const& k) {
+    bool cmd = k.mods & kModSuper;
+    bool ctrl = k.mods & kModCtrl;
+    bool shift = k.mods & kModShift;
     WindowId f = mWm.focused();
-    if (cmd && (k.key == SDLK_EQUALS || k.key == SDLK_PLUS || k.key == SDLK_KP_PLUS)) {
+    if (cmd && (k.key == '=' || k.key == '+' || k.key == kKeyKpPlus)) {
         setUiScale(mUiScale.target + 0.1f);
-    } else if (cmd && (k.key == SDLK_MINUS || k.key == SDLK_KP_MINUS)) {
+    } else if (cmd && (k.key == '-' || k.key == kKeyKpMinus)) {
         setUiScale(mUiScale.target - 0.1f);
-    } else if (cmd && (k.key == SDLK_0 || k.key == SDLK_KP_0)) {
+    } else if (cmd && (k.key == '0' || k.key == kKeyKp0)) {
         setUiScale(1.0f);
-    } else if (cmd && k.key == SDLK_N) {
+    } else if (cmd && k.key == 'n') {
         int i = mDock.indexOf(mWm.focusedApp());
-        mBackend->launch(i >= 0 ? mApps[size_t(i)] : mApps[0]);
-    } else if (cmd && k.key == SDLK_W && f) {
+        if (!mApps.empty()) mBackend->launch(i >= 0 ? mApps[size_t(i)] : mApps[0]);
+    } else if (cmd && k.key == 'w' && f) {
         mWm.close(f);
-    } else if (cmd && k.key == SDLK_M && f) {
+    } else if (cmd && k.key == 'm' && f) {
         mWm.setMinimized(f, true);
-    } else if (cmd && ctrl && k.key == SDLK_F && f) {
+    } else if (cmd && ctrl && k.key == 'f' && f) {
         mWm.toggleFullscreen(f);
-    } else if (cmd && k.key == SDLK_F && f) {
+    } else if (cmd && k.key == 'f' && f) {
         mWm.toggleMaximized(f);
-    } else if (ctrl && (k.key == SDLK_LEFT || k.key == SDLK_RIGHT)) {
-        int ws = mWm.workspace() + (k.key == SDLK_LEFT ? -1 : 1);
-        if (k.mod & SDL_KMOD_SHIFT && f) mWm.moveToWorkspace(f, ws);
+    } else if (ctrl && (k.key == kKeyLeft || k.key == kKeyRight)) {
+        int ws = mWm.workspace() + (k.key == kKeyLeft ? -1 : 1);
+        if (shift && f) mWm.moveToWorkspace(f, ws);
         mWm.switchWorkspace(ws);
-        if (k.mod & SDL_KMOD_SHIFT && f) mWm.focus(f);
-    } else if (ctrl && k.key >= SDLK_1 && k.key <= SDLK_4) {
-        mWm.switchWorkspace(int(k.key - SDLK_1));
-    } else if (cmd && k.key == SDLK_Q) {
+        if (shift && f) mWm.focus(f);
+    } else if (ctrl && k.key >= '1' && k.key <= '4') {
+        mWm.switchWorkspace(int(k.key - '1'));
+    } else if (cmd && k.key == 'q') {
         mQuit = true;
-    } else if (f && !cmd) {
-        mBackend->key(f, k.scancode, true);
+    } else {
+        return false;
     }
+    return true;
 }
 
 void Shell::activateApp(int i) {
@@ -476,8 +558,10 @@ void Shell::updateCursor(WindowLayer::Hit const& h) {
             c = lr ? 2 : 3;
         }
     }
-    if (c != mCursorIndex && mCursors[c]) {
-        SDL_SetCursor(mCursors[c]);
+    if (c != mCursorIndex) {
+        CursorShape shapes[] = { CursorShape::Default, CursorShape::Pointer, CursorShape::ResizeEW,
+                                 CursorShape::ResizeNS, CursorShape::ResizeNWSE, CursorShape::ResizeNESW };
+        mHost->setCursor(shapes[c]);
         mCursorIndex = c;
     }
 }
@@ -573,11 +657,11 @@ void Shell::buildAutoplay() {
     } });
     // ⌘+ twice: zoom the whole desktop to 120%
     a.push_back({ 13.4, [=, this] {
-        SDL_KeyboardEvent k{};
-        k.mod = SDL_KMOD_GUI;
-        k.key = SDLK_EQUALS;
-        onKey(k);
-        onKey(k);
+        KeyEvent k;
+        k.mods = kModSuper;
+        k.key = '=';
+        onShortcut(k);
+        onShortcut(k);
     } });
     // double-click the title bar: maximize (fill the work area)
     a.push_back({ 12.6, [=, this] {
@@ -593,7 +677,7 @@ void Shell::buildAutoplay() {
     } });
     a.push_back({ 19.0, [=, this] { onPointerMove(mScreen.wPt * 0.5f, 1.0f); } });
     a.push_back({ 19.4, [=, this] { onPointerMove(mScreen.wPt * 0.5f, 14.0f); } });
-    a.push_back({ 20.5, [=, this] { clickAt(18.0f + 40.0f, 16.0f); } });
+    a.push_back({ 20.5, [=] { clickAt(18.0f + 40.0f, 16.0f); } });
     // steps run in time order whatever order they were listed in
     std::stable_sort(a.begin(), a.end(), [](auto const& x, auto const& y) { return x.at < y.at; });
 }
@@ -685,6 +769,8 @@ void Shell::frame(float dt) {
         }
         mRenderer->render(mOverlayView);
         captureIfRequested();
+        Viewport const& vp = mView->getViewport();
+        mHost->frameRendered(*mEngine, *mRenderer, int(vp.width), int(vp.height));
         mRenderer->endFrame();
     }
     if (mOptions.quitAfterScreenshot && !mOptions.screenshotPath.empty() &&
@@ -698,6 +784,7 @@ struct Capture {
     Rasterizer* raster;
     std::string path;
     int w, h;
+    bool flip;
 };
 } // namespace
 
@@ -716,13 +803,25 @@ void Shell::captureIfRequested() {
     int w = int(vp.width), h = int(vp.height);
     size_t size = size_t(w) * h * 4;
     auto* buf = static_cast<uint8_t*>(std::malloc(size));
-    auto* cap = new Capture{ &mShotsWritten, mRaster.get(), path, w, h };
+    // Filament hands rows back top-down on every backend
+    auto* cap = new Capture{ &mShotsWritten, mRaster.get(), path, w, h, false };
     mRenderer->readPixels(0, 0, uint32_t(w), uint32_t(h),
         Texture::PixelBufferDescriptor(buf, size, Texture::Format::RGBA, Texture::Type::UBYTE, 1, 0, 0, 0,
             [](void* buffer, size_t, void* user) {
                 auto* c = static_cast<Capture*>(user);
-                // the Metal backend hands rows back top-down already
-                bool ok = c->raster->writePng(c->path, c->w, c->h, static_cast<uint8_t*>(buffer));
+                auto* px = static_cast<uint8_t*>(buffer);
+                if (c->flip) {
+                    size_t row = size_t(c->w) * 4;
+                    std::vector<uint8_t> tmp(row);
+                    for (int y = 0; y < c->h / 2; ++y) {
+                        uint8_t* a = px + size_t(y) * row;
+                        uint8_t* b = px + size_t(c->h - 1 - y) * row;
+                        std::memcpy(tmp.data(), a, row);
+                        std::memcpy(a, b, row);
+                        std::memcpy(b, tmp.data(), row);
+                    }
+                }
+                bool ok = c->raster->writePng(c->path, c->w, c->h, px);
                 std::printf("screenshot %s: %s\n", ok ? "written" : "FAILED", c->path.c_str());
                 c->written->fetch_add(1);
                 std::free(buffer);
@@ -753,7 +852,6 @@ void Shell::shutdown() {
     mEngine->destroy(mRenderer);
     mEngine->destroy(mSwapChain);
     Engine::destroy(&mEngine);
-    for (auto* c : mCursors) if (c) SDL_DestroyCursor(c);
 }
 
 } // namespace fd

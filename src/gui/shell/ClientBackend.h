@@ -3,6 +3,7 @@
 #include "wm/Types.h"
 
 #include <cstdint>
+#include <functional>
 
 namespace filament { class Texture; }
 
@@ -17,6 +18,17 @@ class WindowManager;
 class ClientBackend {
 public:
     virtual ~ClientBackend() = default;
+
+    // What a backend may tell the shell, set up by the shell when it creates the backend.
+    struct ShellLink {
+        float titleHeight = 32.0f;   // server-side title bar above each window's surface
+        // the client settled on a surface size of its own (e.g. a minimum size): adopt it
+        std::function<void(WindowId, float w, float h)> surfaceSize;
+        // client-side decorations asked to move / resize the window (edges: WindowLayer bits)
+        std::function<void(WindowId)> beginMove;
+        std::function<void(WindowId, int edges)> beginResize;
+    };
+    void setShellLink(ShellLink link) { mShell = std::move(link); }
 
     // Process pending client requests. Called once per frame before the scene updates.
     virtual void dispatch() = 0;
@@ -35,8 +47,9 @@ public:
     virtual void pointerEnter(WindowId id, float x, float y) {}
     virtual void pointerMotion(WindowId id, float x, float y) {}
     virtual void pointerButton(WindowId id, uint32_t button, bool pressed) {}
+    virtual void pointerAxis(WindowId id, float dx, float dy) {}   // scroll, in points
     virtual void pointerLeave(WindowId id) {}
-    virtual void key(WindowId id, uint32_t keycode, bool pressed) {}
+    virtual void key(WindowId id, uint32_t keycode, bool pressed) {}   // keycode: KeyEvent::code
 
     // Output state clients render for: device pixels per point (wl_surface.preferred_buffer_scale
     // / fractional-scale) and the desktop colour scheme (xdg-desktop-portal color-scheme).
@@ -46,6 +59,9 @@ public:
     // GPU texture holding the window's latest committed buffer, or nullptr when the
     // client has not drawn anything yet (the scene then shows an empty window body).
     virtual filament::Texture* contentTexture(WindowId id) { return nullptr; }
+
+protected:
+    ShellLink mShell;
 };
 
 } // namespace fd

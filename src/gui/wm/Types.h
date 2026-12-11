@@ -35,6 +35,10 @@ struct AppInfo {
     // The app asks for fullscreen as it maps its first window (a game, a video player):
     // xdg_toplevel.set_fullscreen before the first commit.
     bool fullscreen = false;
+    // Real systems: the command that starts it, and the Wayland app_id its windows carry
+    // (how a new toplevel finds its dock entry). Unused by the mock clients.
+    std::string exec;
+    std::string waylandAppId;
 };
 
 } // namespace fd

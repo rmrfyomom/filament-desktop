@@ -1,6 +1,6 @@
 #include "scene/WindowLayer.h"
 
-#include "compositor/ClientBackend.h"
+#include "shell/ClientBackend.h"
 #include "scene/Dock.h"
 
 #include <filament/Texture.h>

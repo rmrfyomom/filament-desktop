@@ -1,7 +1,9 @@
 #pragma once
 
-#include "compositor/ClientBackend.h"
-#include "platform/Rasterizer.h"
+#include "shell/ClientBackend.h"
+#include "shell/Host.h"
+#include "shell/Input.h"
+#include "shell/Rasterizer.h"
 #include "scene/Background.h"
 #include "scene/Dock.h"
 #include "scene/Environment.h"
@@ -12,7 +14,6 @@
 #include "scene/WindowLayer.h"
 #include "wm/WindowManager.h"
 
-#include <SDL3/SDL.h>
 #include <filament/ToneMapper.h>
 
 #include <atomic>
@@ -36,16 +37,22 @@ struct ShellOptions {
 };
 
 // The desktop shell: owns the renderer, the window manager, the client backend and the
-// scene parts, and routes host input (SDL) to them. On Linux the host would be DRM/KMS or
-// a nested Wayland/X11 window instead of an SDL window on macOS.
+// scene parts, and routes input to them. It knows nothing about the platform: a Host gives
+// it a swap chain, an output, a rasterizer, a client backend and the dock's apps, and feeds
+// it input through the methods below (positions in output points, before the UI scale).
 class Shell {
 public:
-    bool init(SDL_Window* window, void* nativeLayer, ShellOptions const& options);
-    bool fullscreenOnTop() const;   // the current desktop's top window is fullscreen
-    void handleEvent(SDL_Event const& e);
+    bool init(Host& host, ShellOptions const& options);
+    void outputChanged();                       // the host's output size or density changed
+    void pointerMotion(float x, float y);
+    void pointerButton(uint32_t button, bool pressed, uint32_t mods = 0);   // evdev button codes
+    void pointerAxis(float dx, float dy);       // scroll, in points
+    void pointerLeave();                        // left the output (host window lost the pointer)
+    void key(KeyEvent const& k);
     void frame(float dt);
     void shutdown();
     bool quitRequested() const { return mQuit; }
+    bool fullscreenOnTop() const;   // the current desktop's top window is fullscreen
 
 private:
     enum class Drag { None, Move, Resize };
@@ -56,10 +63,12 @@ private:
     void resize();
     void setUiScale(float target);
     void updateWorkArea();
-    void onPointerMove(float x, float y);
-    void onPointerDown(float x, float y, int clicks);
+    void onPointerMove(float x, float y);               // in desktop points (after the UI scale)
+    void onPointerDown(float x, float y, int clicks, uint32_t mods = 0);
     void onPointerUp();
-    void onKey(SDL_KeyboardEvent const& k);
+    bool onShortcut(KeyEvent const& k);                 // true if the shell used the key
+    void forwardPointer(float x, float y);              // enter / motion / leave for clients
+    bool contentPoint(WindowId id, float x, float y, float& sx, float& sy) const;
     void activateApp(int dockIndex);
     void updateCursor(WindowLayer::Hit const& h);
     void buildAutoplay();
@@ -68,7 +77,7 @@ private:
     std::string clockString() const;
 
     // host + renderer
-    SDL_Window* mWindow = nullptr;
+    Host* mHost = nullptr;
     filament::Engine* mEngine = nullptr;
     filament::SwapChain* mSwapChain = nullptr;
     filament::Renderer* mRenderer = nullptr;
@@ -115,8 +124,16 @@ private:
     float mGrabStartX = 0, mGrabStartY = 0;   // autoplay drag origin
     Rect mResizeStart;
     int mResizeEdges = 0;
-    SDL_Cursor* mCursors[8] = {};
     int mCursorIndex = -1;
+    // clients: the surface under the pointer, the one holding an implicit grab (a button
+    // pressed in it), keys the shell kept for itself, and click counting for double-clicks
+    WindowId mPointerFocus = kNoWindow;
+    WindowId mPointerGrab = kNoWindow;
+    uint32_t mButtonsDown = 0;
+    std::vector<uint32_t> mKeysTaken;
+    double mLastClickTime = -1;
+    float mLastClickX = 0, mLastClickY = 0;
+    int mClicks = 0;
 
     // time + mock status
     double mTime = 0;
@@ -135,6 +152,5 @@ private:
     int mPerfFrames = 0;
 };
 
-std::vector<AppInfo> mockApps();
 
 } // namespace fd

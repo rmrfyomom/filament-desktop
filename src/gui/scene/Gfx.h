@@ -1,6 +1,6 @@
 #pragma once
 
-#include "platform/Rasterizer.h"
+#include "shell/Rasterizer.h"
 
 #include <filament/Box.h>
 #include <filament/Engine.h>

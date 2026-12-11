@@ -1,5 +1,5 @@
-#include "platform/Rasterizer.h"
-#include "platform/mac/MockContent.h"
+#include "shell/Rasterizer.h"
+#include "MockContent.h"
 
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -349,6 +349,6 @@ public:
 
 } // namespace
 
-std::unique_ptr<Rasterizer> createPlatformRasterizer() { return std::make_unique<MacRasterizer>(); }
+std::unique_ptr<Rasterizer> createMacRasterizer() { return std::make_unique<MacRasterizer>(); }
 
 } // namespace fd

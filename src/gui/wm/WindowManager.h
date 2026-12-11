@@ -53,6 +53,9 @@ public:
     void clearFocus();
     void move(WindowId id, float x, float y);
     void resize(WindowId id, Rect r);
+    void adoptSize(WindowId id, float w, float h);   // the client picked this size itself: no configure
+    void setTitle(WindowId id, std::string const& title);
+    void setAppId(WindowId id, std::string const& appId);
     void setMinimized(WindowId id, bool minimized);
     void toggleMaximized(WindowId id);
     // Also what a client's xdg_toplevel.set_fullscreen / unset_fullscreen ends up calling.

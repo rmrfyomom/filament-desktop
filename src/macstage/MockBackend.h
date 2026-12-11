@@ -1,6 +1,6 @@
 #pragma once
 
-#include "compositor/ClientBackend.h"
+#include "shell/ClientBackend.h"
 
 #include <map>
 #include <string>

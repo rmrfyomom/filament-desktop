@@ -1,6 +1,6 @@
-#include "compositor/MockBackend.h"
+#include "MockBackend.h"
 
-#include "platform/Rasterizer.h"
+#include "shell/Rasterizer.h"
 #include "scene/Gfx.h"
 #include "wm/WindowManager.h"
 

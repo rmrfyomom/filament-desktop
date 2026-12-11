@@ -1,7 +1,8 @@
 # Filament Desktop
 
-A 3D desktop shell / window-manager prototype rendered with [Filament](https://github.com/google/filament).
-It is meant to become a Wayland compositor; for now it runs as a macOS app with mock windows.
+A 3D desktop shell and Wayland compositor rendered with [Filament](https://github.com/google/filament).
+It runs two ways from the same GUI code: as a real Wayland compositor on Linux (a NixOS image boots
+into it, with Ghostty in the dock), and as a macOS app with mock windows, the test stage for developing the UI.
 
 - **Background (light):** under water on a sunny day, Frutiger Aero style. Looking slightly up through clear teal water over smooth dunes. The rippling water surface overhead is lit by the sun, with bright webs of light, Snell's window and the sun itself shimmering through it, and fades into the distance. Shafts of sunlight fan down through blue murk towards the horizon. The smooth sandy floor (a real sand texture, with big, never-repeating caustics drifting over it) turns water-blue with distance. Air bubbles leave the sand tiny and grow as they wobble up to the surface, each a clear refracting lens that warps what is behind it. There's a gentle mouse parallax.
 - **Dark mode:** the moon/sun switch in the top bar flips to a retrowave night drive, live. A navy starry sky with a magenta horizon, a small striped orange-to-pink sun sinking into the ground, and a neon grid road scrolling towards you forever. Low-poly wireframe mountains stream past on both sides of the road, fading in quickly as each one appears on the horizon, and the parallax still follows the mouse. Windows go black, text white, the accent hot pink. Open windows, the dock and the corner cube keep their state.
@@ -11,6 +12,8 @@ It is meant to become a Wayland compositor; for now it runs as a macOS app with 
 - **Windows:** 3D slabs with a title bar and flat traffic lights, floating without a drop shadow (`kWindowShadow` in `WindowLayer.cpp`). They grow out of their app's cube when opened, shrink back into it when closed or minimized, lift and tilt while you drag them, and resize live without stretching their rounded corners. Each window shows its app's content pixel for pixel (see *Window content* below). For now the content is mock app UI drawn with real text (terminal, file manager, editor, browser, music player, notes) in the desktop's light or dark scheme. A screenshot at `Resources/screens/<app id>.png` in the app bundle replaces an app's mock.
 
 ## Build & run
+
+### macOS test stage
 
 Requires Xcode command line tools, CMake, Ninja and SDL3 (`brew install cmake ninja sdl3`).
 
@@ -24,7 +27,24 @@ open build/FilamentDesktop.app         # or run build/FilamentDesktop.app/Conten
 
 Materials in `materials/*.mat` are compiled by `matc` during the build and copied into the bundle, along with the icons in `assets/icons` (not committed; fetched by the script).
 
+### Linux compositor (Nix)
+
+```sh
+nix build .#filament-desktop                                       # the compositor
+nix build .#nixosConfigurations.iso-aarch64.config.system.build.isoImage   # a bootable test image
+nix develop                                                         # shell for hand builds:
+cmake -S . -B build -G Ninja -DFILAMENT_DIR=$FILAMENT_DIR && cmake --build build
+```
+
+The flake builds Filament from source (`nix/filament.nix`: clang + libc++, OpenGL ES over EGL, no X11), the compositor (`nix/package.nix`), a NixOS module (`nix/module.nix`: `programs.filament-desktop.enable`, the dock's apps, start after a login on tty1) and the ISO (`nix/iso.nix`).
+
+**The test image.** Boot it (QEMU, UTM, or real hardware), log in as `demo` / `demo` on tty1 and the desktop starts with Ghostty in the dock. Ctrl+Alt+Backspace leaves the session, Ctrl+Alt+F2 opens another console. Without a GPU (a VM on a Mac) it renders in software and switches to a lighter profile on its own: no ambient occlusion, bloom or shadows, and the 3D scene at 3/4 resolution (window contents stay at full resolution). It is usable but slow, about 8 frames per second at 1440×900 on an M4. On a machine with a GPU, Mesa uses the hardware.
+
+Running the dev build from SSH, without a login on the console: `seatd-launch -- ./build/src/compositor/filament-desktop`, with `FD_RESOURCES` pointing at a folder holding `materials/` and `textures/`.
+
 ## Using it
+
+On Linux, ⌘ is the Super (logo) key and ⌥ is Alt.
 
 | Action | How |
 | --- | --- |
@@ -50,16 +70,24 @@ Dev flags: `--autoplay` runs a scripted demo through the real input handlers (op
 
 ```
 src/
-  wm/          WindowManager: stacking, focus, workspaces, geometry policy. No rendering.
-  compositor/  ClientBackend interface (the Wayland seam) + MockBackend
-  scene/       Filament side: Gfx (materials, meshes, textures), Environment (IBL/sky/sun),
-               Background, Dock, TopBar, WindowLayer, Theme, Screen (points <-> world mapping)
-  platform/    Rasterizer interface (text, SF Symbols, icon art) + macOS CoreText/AppKit impl
-  app/         Shell: renderer setup, input routing / hit-testing, shortcuts, mock data
+  gui/           the desktop itself; no platform code
+    shell/       Shell: renderer setup, input routing / hit-testing, shortcuts, autoplay
+                 + what a host implements: Host, Input, ClientBackend, Rasterizer
+    wm/          WindowManager: stacking, focus, workspaces, geometry policy. No rendering.
+    scene/       Filament side: Gfx (materials, meshes, textures), Environment (IBL/sky/sun),
+                 Background, Dock, TopBar, WindowLayer, Theme, Screen (points <-> world mapping)
+  macstage/      macOS test stage: SDL + Metal window (MacHost), mock clients (MockBackend,
+                 drawn app content), CoreText/AppKit rasterizer
+  compositor/    the Wayland compositor (Linux): Session (wlroots: DRM/KMS, libinput, seat,
+                 frame loop), WaylandClients (xdg-shell, seat, clipboard, decorations), Pango/Cairo
+                 rasterizer, dock config
+nix/             Filament, the compositor package, NixOS module, test ISO
 materials/     Filament materials: glass_cube, frosted, window, content, depth_only, sprite, shadow, lit_color, terrain,
                wire (neon wireframe mountains), bubble, water_surface
 ```
 
+- **Hosts.** The shell gets everything platform-specific from a `Host`: a swap chain, the output size, cursors, a rasterizer for text and icons, the client backend and the dock's apps. Input comes in through plain methods (`pointerMotion`, `pointerButton`, `pointerAxis`, `key`). The shell counts double-clicks, keeps an implicit pointer grab while a button is held in a client, and forwards enter/leave, every button, scroll and key releases to clients. The macOS stage and the Linux compositor are two hosts of the same shell.
+- **The compositor.** wlroots provides the session (libseat: logind or seatd), DRM/KMS output, libinput and the Wayland protocols. Filament renders the desktop with OpenGL ES through headless EGL. Each frame is read back and presented on the output by wlroots, with the cursor on top. Clients use shared-memory buffers: every frame, a window whose surfaces changed has its surface tree (subsurfaces and popups included) composited into one picture of its window geometry, which becomes the Filament texture the overlay view shows 1:1. Server-side decorations are offered (xdg-decoration and the KDE protocol GTK apps use), clipboard and primary selection work, and clients' move, resize, fullscreen, maximize and minimize requests go to the window manager. The next steps are dmabuf clients with zero-copy import and scanning a fullscreen client's buffer out directly.
 - **Coordinates.** The WindowManager works in logical points with a top-left origin, as a compositor does. `Screen` maps points to world space: the camera's distance is chosen so the z = 0 plane fills the output, and anything at depth z is scaled by `(D - z) / D`. Every UI element therefore keeps its exact on-screen footprint whatever its depth, and hit-testing stays in 2D.
 - **Reconciliation.** Each frame the scene reads WindowManager state and animates towards it. Windows appearing, disappearing or getting minimized all go through this one path.
 - **Glass cubes.** The icon is an alpha-tested billboard in the opaque pass. The cube is a refractive (screen-space) renderable drawn after that pass, so it lenses the icon and the wallpaper. The cube mesh (`makeExtrudedSquircle`) is a superellipse (n = 5, the continuous-curvature corner Apple uses) extruded to a unit cube. Only the front and back refract; the sides pass light straight through, so a turned cube never shows a ghost copy of its icon. The edge stretch is a shading-normal roll towards the squircle outline, computed from object-space position in the material. It affects refraction and highlights but not geometry.
@@ -70,16 +98,6 @@ materials/     Filament materials: glass_cube, frosted, window, content, depth_o
 - **Anti-aliasing.** MSAA and FXAA are off. Displays under 1.5× density get 1.5× supersampling instead. The glass uses specular anti-aliasing and fades its clear coat at grazing angles, so thin silhouettes don't sparkle.
 - **Theme.** Every colour and light level lives in `scene/Theme.h` (`Theme::light()`, `Theme::dark()`). Switching calls `Shell::setTheme`: the environment (sky, reflections, sun) is regenerated, and every other component recolours itself through its `setTheme()`, without rebuilding anything. Each theme has its own landscape in `Background`: one is shown at a time. The retro sun and the stars are baked into a 3072 px sky with its own 1024 px cubemap so they stay crisp. In the dark theme the fog stops short of the sky, so the night sky stays dark.
 - **Glass and the sun.** The glass cubes are on their own light channel: they take the environment's reflections but not the directional sun, whose highlight on a perfectly smooth face would bloom into a white blob.
-
-### Plugging in Wayland
-
-Implement `ClientBackend` as a `WaylandBackend`:
-
-1. **Set up the display.** Run a `wl_display` and add its event-loop fd to the frame loop. Do the event processing in `dispatch()`.
-2. **Map toplevels to windows.** On `xdg_toplevel` creation call `WindowManager::addWindow`; on destruction call `removeWindow`. Then implement `configure`, `setActivated` and `requestClose` with `xdg_toplevel.configure` and `xdg_toplevel.close`. The WindowManager already calls these through its hooks.
-3. **Show client buffers.** Import each committed buffer into a `filament::Texture`: on Linux, an `Texture::import` of a dmabuf or EGLImage, or a CPU upload for `wl_shm`. Return it from `contentTexture()` (a new texture object for each new size). The overlay view then shows it 1:1, and `setOutputScale` / `setPreferDark` give clients the buffer scale and colour scheme to render for. `MockBackend` shows the whole flow with drawn mock content.
-4. **Route input.** `pointerMotion`, `pointerButton` and `key` are already called with surface-local coordinates. Forward them to `wl_pointer` and `wl_keyboard`.
-5. **Change the host.** On Linux, swap SDL+Metal for DRM/KMS (or a nested Wayland window) and replace `MacRasterizer` with FreeType + an icon theme.
 
 ## Notes / limitations
 

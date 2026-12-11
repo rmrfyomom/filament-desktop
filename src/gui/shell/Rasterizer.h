@@ -52,10 +52,9 @@ public:
     // (macOS positions: 18 + 20 * i points from the left, radius 6) and the centred title.
     virtual Bitmap titleStrip(std::string const& title, int width, int height, float scale, bool dark) = 0;
     // A mock application's window content, drawn at exactly width x height device pixels.
-    virtual Bitmap appContent(AppContentSpec const& spec) = 0;
+    virtual Bitmap appContent(AppContentSpec const& spec) { return {}; }   // mock clients only
     virtual bool writePng(std::string const& path, int w, int h, uint8_t const* rgba) = 0;
 };
 
-std::unique_ptr<Rasterizer> createPlatformRasterizer();
 
 } // namespace fd
