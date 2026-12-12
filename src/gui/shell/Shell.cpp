@@ -76,6 +76,7 @@ bool Shell::init(Host& host, ShellOptions const& options) {
         if (!w || w->fullscreen || mDrag != Drag::None) return;
         mDrag = Drag::Move;
         mDragWindow = id;
+        mMoveStart = w->rect;
         mGrabX = mPointerX - w->rect.x;
         mGrabY = mPointerY - w->rect.y;
         mPointerGrab = kNoWindow;   // the shell drives the pointer now
@@ -119,6 +120,7 @@ bool Shell::init(Host& host, ShellOptions const& options) {
                        mRaster->image(resources + "/textures/sunset_sky.png", 1024));
     mDock.create(*mGfx, mTheme, mApps, mScreen);
     mTopBar.create(*mGfx, mTheme, mScreen);
+    mMenu.create(*mGfx);
     mWindows.create(*mGfx, mTheme, mBackend.get());
     updateWorkArea();
     if (options.autoplay) buildAutoplay();
@@ -154,6 +156,7 @@ void Shell::setTheme(Theme const& theme) {
     // Sky, reflections and the sun are baked from the theme: rebuild them.
     mScene->setSkybox(nullptr);
     mScene->setIndirectLight(nullptr);
+    mBackground.releaseEnvironment();
     mEnv.destroy(*mGfx);
     mEnv.create(*mGfx, mTheme);
     mScene->setIndirectLight(mEnv.indirectLight());
@@ -169,10 +172,9 @@ void Shell::setTheme(Theme const& theme) {
 void Shell::setupView() {
     View& v = *mView;
     v.setPostProcessingEnabled(true);
-    // No MSAA / FXAA: edges are left to the display's density (plus the supersampling below
-    // on low-DPI screens).
-    v.setAntiAliasing(View::AntiAliasing::NONE);
-    v.setMultiSampleAntiAliasingOptions({ .enabled = false });
+    // MSAA / FXAA: off unless the settings menu turns them on (edges are left to the
+    // display's density, plus the supersampling on low-DPI screens)
+    applyRenderSettings();
 
     // Software rendering (a VM without a GPU): no ambient occlusion, bloom or soft shadows.
     bool low = mHost->lowQuality();
@@ -391,6 +393,14 @@ void Shell::onPointerMove(float x, float y) {
         return;
     }
 
+    // an open menu: it follows the pointer; over another title of the menu bar, that menu opens
+    if (mMenu.isOpen()) {
+        mMenu.setPointer(x, y);
+        TopBar::Hit th = mTopBar.hitTest(x, y);
+        if (mMenu.owner() != kSettingsMenu && th.kind == TopBar::Hit::Menu && th.index != mMenu.owner())
+            openMenu(th.index);
+    }
+
     // a fullscreen window on top: the menu bar and dock are covered; its title strip slides
     // down when the pointer touches the top edge, and stays while the pointer is on it
     bool fsTop = fullscreenOnTop();
@@ -412,11 +422,27 @@ void Shell::onPointerMove(float x, float y) {
 
 void Shell::onPointerDown(float x, float y, int clicks, uint32_t mods) {
     bool fsTop = fullscreenOnTop();   // menu bar and dock are covered by a fullscreen window
-    // 1. menu bar
     TopBar::Hit th = fsTop ? TopBar::Hit{} : mTopBar.hitTest(x, y);
+    // 0. an open menu: a click on it picks an item; anywhere else closes it (and, except on
+    // the title it belongs to, does what it would have done anyway)
+    if (mMenu.isOpen()) {
+        MenuPanel::Hit mh = mMenu.hitTest(x, y);
+        if (mh.inside) {
+            if (mh.item >= 0) runMenuItem(mMenu.items()[size_t(mh.item)], mh.part);
+            return;
+        }
+        int owner = mMenu.owner();
+        mMenu.close();
+        if ((th.kind == TopBar::Hit::Menu && th.index == owner) ||
+            (th.kind == TopBar::Hit::Status && th.index == TopBar::Hit::kSettings && owner == kSettingsMenu))
+            return;
+    }
+    // 1. menu bar
     if (th.kind != TopBar::Hit::None) {
         mTopBar.press(th);
         if (th.kind == TopBar::Hit::Workspace) mWm.switchWorkspace(th.index);
+        if (th.kind == TopBar::Hit::Menu) openMenu(th.index);
+        if (th.kind == TopBar::Hit::Status && th.index == TopBar::Hit::kSettings) openMenu(kSettingsMenu);
         if (th.kind == TopBar::Hit::Status && th.index == TopBar::Hit::kThemeToggle)
             setTheme(mTheme.kind == Theme::Kind::Dark ? Theme::light() : Theme::dark());
         return;
@@ -452,6 +478,7 @@ void Shell::onPointerDown(float x, float y, int clicks, uint32_t mods) {
                 } else if (!w->fullscreen) {
                     mDrag = Drag::Move;
                     mDragWindow = wh.id;
+                    mMoveStart = w->rect;
                     mGrabX = x - w->rect.x;
                     mGrabY = y - w->rect.y;
                     mWindows.setInteractive(wh.id);
@@ -486,8 +513,20 @@ void Shell::onPointerUp() {
         if (!(mButtonsDown & ~(1u << (kButtonLeft & 31)))) mPointerGrab = kNoWindow;
         forwardPointer(mPointerX, mPointerY);   // the pointer may be over another surface now
     }
+    if (mDrag == Drag::Move && mDragWindow) {
+        // dropped on a desktop's number in the menu bar: the window goes there (where it was
+        // before the drag), and the desktop with it
+        TopBar::Hit th = mTopBar.hitTest(mPointerX, mPointerY);
+        Window const* w = mWm.find(mDragWindow);
+        if (w && th.kind == TopBar::Hit::Workspace) {
+            mWm.move(mDragWindow, mMoveStart.x, mMoveStart.y);
+            if (th.index != w->workspace) carryToWorkspace(mDragWindow, th.index);
+        }
+    }
     mDrag = Drag::None;
     mDragWindow = kNoWindow;
+    mEdgeTime = 0;
+    mEdgeArmed = true;
     mWindows.setInteractive(kNoWindow);
 }
 
@@ -496,12 +535,9 @@ bool Shell::onShortcut(KeyEvent const& k) {
     bool ctrl = k.mods & kModCtrl;
     bool shift = k.mods & kModShift;
     WindowId f = mWm.focused();
-    if (cmd && (k.key == '=' || k.key == '+' || k.key == kKeyKpPlus)) {
-        setUiScale(mUiScale.target + 0.1f);
-    } else if (cmd && (k.key == '-' || k.key == kKeyKpMinus)) {
-        setUiScale(mUiScale.target - 0.1f);
-    } else if (cmd && (k.key == '0' || k.key == kKeyKp0)) {
-        setUiScale(1.0f);
+    // (no ⌘+ / ⌘- / ⌘0: apps zoom with those; the UI scale is in the settings menu)
+    if (mMenu.isOpen() && k.key == kKeyEscape) {
+        mMenu.close();
     } else if (cmd && k.key == 'n') {
         int i = mDock.indexOf(mWm.focusedApp());
         if (!mApps.empty()) mBackend->launch(i >= 0 ? mApps[size_t(i)] : mApps[0]);
@@ -514,18 +550,184 @@ bool Shell::onShortcut(KeyEvent const& k) {
     } else if (cmd && k.key == 'f' && f) {
         mWm.toggleMaximized(f);
     } else if (ctrl && (k.key == kKeyLeft || k.key == kKeyRight)) {
-        int ws = mWm.workspace() + (k.key == kKeyLeft ? -1 : 1);
-        if (shift && f) mWm.moveToWorkspace(f, ws);
-        mWm.switchWorkspace(ws);
-        if (shift && f) mWm.focus(f);
+        // with ⇧, or while a window is being dragged, the window comes along
+        int ws = std::clamp(mWm.workspace() + (k.key == kKeyLeft ? -1 : 1), 0, WindowManager::kWorkspaceCount - 1);
+        WindowId carry = mDrag == Drag::Move ? mDragWindow : (shift ? f : kNoWindow);
+        if (carry) carryToWorkspace(carry, ws);
+        else mWm.switchWorkspace(ws);
     } else if (ctrl && k.key >= '1' && k.key <= '4') {
-        mWm.switchWorkspace(int(k.key - '1'));
+        int ws = int(k.key - '1');
+        WindowId carry = mDrag == Drag::Move ? mDragWindow : (shift ? f : kNoWindow);
+        if (carry) carryToWorkspace(carry, ws);
+        else mWm.switchWorkspace(ws);
     } else if (cmd && k.key == 'q') {
         mQuit = true;
     } else {
         return false;
     }
     return true;
+}
+
+void Shell::carryToWorkspace(WindowId id, int ws) {
+    ws = std::clamp(ws, 0, WindowManager::kWorkspaceCount - 1);
+    mWm.moveToWorkspace(id, ws);
+    mWm.switchWorkspace(ws);
+    mWm.focus(id);
+}
+
+void Shell::applyRenderSettings() {
+    mView->setAntiAliasing(mSettings.fxaa ? View::AntiAliasing::FXAA : View::AntiAliasing::NONE);
+    View::MultiSampleAntiAliasingOptions msaa;
+    msaa.enabled = mSettings.msaa;
+    msaa.sampleCount = 4;
+    mView->setMultiSampleAntiAliasingOptions(msaa);
+}
+
+void Shell::sendKeys(WindowId id, std::vector<uint32_t> const& codes) {
+    for (uint32_t c : codes) mBackend->key(id, c, true);
+    for (auto it = codes.rbegin(); it != codes.rend(); ++it) mBackend->key(id, *it, false);
+}
+
+namespace {
+// what the menus' items do
+enum MenuId {
+    kNewWindow = 1, kCloseWindow, kQuitApp, kQuitDesktop, kOpenSettings,
+    kUndo, kRedo, kCut, kCopy, kPaste, kSelectAll,
+    kFullscreen, kMaximize, kDarkMode, kNextDesktop, kPrevDesktop,
+    kMinimize, kMoveToDesktop,   // + desktop index
+    kMsaa = 40, kFxaa, kShowFps, kScale,
+};
+// evdev key codes, for the Edit menu (sent with Ctrl, as Linux apps expect)
+constexpr uint32_t kEvCtrl = 29, kEvShift = 42, kEvZ = 44, kEvX = 45, kEvC = 46, kEvV = 47, kEvA = 30;
+} // namespace
+
+std::vector<MenuItem> Shell::menuItems(int owner) const {
+    using K = MenuItem;
+    WindowId f = mWm.focused();
+    Window const* w = f ? mWm.find(f) : nullptr;
+    bool has = w != nullptr;
+    int fi = mDock.indexOf(mWm.focusedApp());
+    std::string app = has && fi >= 0 ? mApps[size_t(fi)].name : "";
+    switch (owner) {
+        case 0:   // the app's menu (the bold name)
+            if (!has)
+                return { { K::Info, "Filament Desktop", "" },
+                         { K::Separator },
+                         { K::Action, "Desktop Settings\u2026", "", false, true, kOpenSettings },
+                         { K::Separator },
+                         { K::Action, "Quit Filament Desktop", "\u2318Q", false, true, kQuitDesktop } };
+            return { { K::Action, "New " + app + " Window", "\u2318N", false, true, kNewWindow },
+                     { K::Separator },
+                     { K::Action, "Desktop Settings\u2026", "", false, true, kOpenSettings },
+                     { K::Separator },
+                     { K::Action, "Quit " + app, "", false, true, kQuitApp } };
+        case 1:   // File
+            return { { K::Action, "New Window", "\u2318N", false, !mApps.empty(), kNewWindow },
+                     { K::Action, "Close Window", "\u2318W", false, has, kCloseWindow } };
+        case 2:   // Edit: the app's own shortcuts, sent to it
+            return { { K::Action, "Undo", "\u2303Z", false, has, kUndo },
+                     { K::Action, "Redo", "\u21e7\u2303Z", false, has, kRedo },
+                     { K::Separator },
+                     { K::Action, "Cut", "\u2303X", false, has, kCut },
+                     { K::Action, "Copy", "\u2303C", false, has, kCopy },
+                     { K::Action, "Paste", "\u2303V", false, has, kPaste },
+                     { K::Action, "Select All", "\u2303A", false, has, kSelectAll } };
+        case 3:   // View
+            return { { K::Action, has && w->fullscreen ? "Exit Full Screen" : "Enter Full Screen", "\u2303\u2318F", false, has, kFullscreen },
+                     { K::Action, has && w->maximized ? "Restore Size" : "Fill Screen", "\u2318F", false, has, kMaximize },
+                     { K::Separator },
+                     { K::Toggle, "Dark Mode", "", mTheme.kind == Theme::Kind::Dark, true, kDarkMode },
+                     { K::Separator },
+                     { K::Action, "Next Desktop", "\u2303\u2192", false, mWm.workspace() < WindowManager::kWorkspaceCount - 1, kNextDesktop },
+                     { K::Action, "Previous Desktop", "\u2303\u2190", false, mWm.workspace() > 0, kPrevDesktop } };
+        case 4: {   // Window
+            std::vector<MenuItem> items = { { K::Action, "Minimize", "\u2318M", false, has, kMinimize }, { K::Separator } };
+            for (int i = 0; i < WindowManager::kWorkspaceCount; ++i)
+                items.push_back({ K::Action, "Move to Desktop " + std::to_string(i + 1), "\u21e7\u2303" + std::to_string(i + 1),
+                                  false, has && w->workspace != i, kMoveToDesktop + i });
+            return items;
+        }
+        case 5:   // Help: how things are done
+            return { { K::Info, "Switch desktop", "\u2303 1\u20134" },
+                     { K::Info, "Next or previous desktop", "\u2303\u2190  \u2303\u2192" },
+                     { K::Separator },
+                     { K::Info, "Take a window to a desktop", "\u21e7\u2303 1\u20134" },
+                     { K::Info, "Take it along, one desktop over", "\u21e7\u2303\u2190  \u21e7\u2303\u2192" },
+                     { K::Info, "While dragging a window", "\u2303\u2190  \u2303\u2192" },
+                     { K::Info, "Or drag it against the screen edge", "" },
+                     { K::Info, "Or drop it on a desktop number", "" },
+                     { K::Separator },
+                     { K::Info, "Full screen", "\u2303\u2318F" },
+                     { K::Info, "Close window", "\u2318W" },
+                     { K::Info, "Open in full screen", "\u2325-click in the dock" } };
+        case kSettingsMenu: {
+            char scale[16];
+            std::snprintf(scale, sizeof(scale), "%d%%", int(std::lround(mUiScale.target * 100.0f)));
+            return { { K::Toggle, "MSAA (4\u00d7)", "", mSettings.msaa, true, kMsaa },
+                     { K::Toggle, "FXAA", "", mSettings.fxaa, true, kFxaa },
+                     { K::Toggle, "Show FPS", "", mSettings.fps, true, kShowFps },
+                     { K::Separator },
+                     { K::Stepper, "Scale", scale, false, true, kScale } };
+        }
+    }
+    return {};
+}
+
+void Shell::openMenu(int owner) {
+    if (owner == kSettingsMenu) {
+        float2 a = mTopBar.statusAnchor(TopBar::Hit::kSettings);
+        mMenu.open(owner, menuItems(owner), a.x, a.y, true);
+    } else {
+        float2 a = mTopBar.menuAnchor(owner);
+        mMenu.open(owner, menuItems(owner), a.x, a.y);
+    }
+    mMenu.setPointer(mPointerX, mPointerY);
+}
+
+void Shell::runMenuItem(MenuItem const& item, int part) {
+    WindowId f = mWm.focused();
+    bool keepOpen = false;
+    switch (item.id) {
+        case kNewWindow: {
+            int i = mDock.indexOf(mWm.focusedApp());
+            if (!mApps.empty()) mBackend->launch(i >= 0 ? mApps[size_t(i)] : mApps[0]);
+            break;
+        }
+        case kCloseWindow: if (f) mWm.close(f); break;
+        case kQuitApp:
+            for (WindowId id : mWm.windowsOfApp(mWm.focusedApp())) mWm.close(id);
+            break;
+        case kQuitDesktop: mQuit = true; break;
+        case kOpenSettings: openMenu(kSettingsMenu); return;
+        case kUndo: if (f) sendKeys(f, { kEvCtrl, kEvZ }); break;
+        case kRedo: if (f) sendKeys(f, { kEvCtrl, kEvShift, kEvZ }); break;
+        case kCut: if (f) sendKeys(f, { kEvCtrl, kEvX }); break;
+        case kCopy: if (f) sendKeys(f, { kEvCtrl, kEvC }); break;
+        case kPaste: if (f) sendKeys(f, { kEvCtrl, kEvV }); break;
+        case kSelectAll: if (f) sendKeys(f, { kEvCtrl, kEvA }); break;
+        case kFullscreen: if (f) mWm.toggleFullscreen(f); break;
+        case kMaximize: if (f) mWm.toggleMaximized(f); break;
+        case kDarkMode:
+            setTheme(mTheme.kind == Theme::Kind::Dark ? Theme::light() : Theme::dark());
+            keepOpen = true;
+            break;
+        case kNextDesktop: mWm.switchWorkspace(mWm.workspace() + 1); break;
+        case kPrevDesktop: mWm.switchWorkspace(mWm.workspace() - 1); break;
+        case kMinimize: if (f) mWm.setMinimized(f, true); break;
+        case kMsaa: mSettings.msaa = !mSettings.msaa; applyRenderSettings(); keepOpen = true; break;
+        case kFxaa: mSettings.fxaa = !mSettings.fxaa; applyRenderSettings(); keepOpen = true; break;
+        case kShowFps: mSettings.fps = !mSettings.fps; keepOpen = true; break;
+        case kScale:
+            if (part) setUiScale(mUiScale.target + 0.1f * float(part));
+            keepOpen = true;
+            break;
+        default:
+            if (item.id >= kMoveToDesktop && item.id < kMoveToDesktop + WindowManager::kWorkspaceCount && f)
+                carryToWorkspace(f, item.id - kMoveToDesktop);
+            break;
+    }
+    if (keepOpen) mMenu.setItems(menuItems(mMenu.owner()));
+    else mMenu.close();
 }
 
 void Shell::activateApp(int i) {
@@ -656,14 +858,8 @@ void Shell::buildAutoplay() {
         float2 p = mTopBar.statusCenter(TopBar::Hit::kThemeToggle);
         clickAt(p.x, p.y);
     } });
-    // ⌘+ twice: zoom the whole desktop to 120%
-    a.push_back({ 13.4, [=, this] {
-        KeyEvent k;
-        k.mods = kModSuper;
-        k.key = '=';
-        onShortcut(k);
-        onShortcut(k);
-    } });
+    // zoom the whole desktop to 120% (the settings menu's scale)
+    a.push_back({ 13.4, [=, this] { setUiScale(1.2f); } });
     // double-click the title bar: maximize (fill the work area)
     a.push_back({ 12.6, [=, this] {
         Rect r = mWm.find(mWm.focused())->rect;
@@ -679,6 +875,20 @@ void Shell::buildAutoplay() {
     a.push_back({ 19.0, [=, this] { onPointerMove(mScreen.wPt * 0.5f, 1.0f); } });
     a.push_back({ 19.4, [=, this] { onPointerMove(mScreen.wPt * 0.5f, 14.0f); } });
     a.push_back({ 20.5, [=] { clickAt(18.0f + 40.0f, 16.0f); } });
+    // open the Edit menu and hover an item (the next click closes it)
+    a.push_back({ 5.3, [=, this] { float2 p = mTopBar.menuAnchor(2); clickAt(p.x + 14.0f, 22.0f); } });
+    a.push_back({ 5.5, [=, this] { float2 p = mTopBar.menuAnchor(2); onPointerMove(p.x + 40.0f, p.y + 72.0f); } });
+    // the settings: show the frame rate, leave the menu open
+    a.push_back({ 21.5, [=, this] {
+        float2 p = mTopBar.statusCenter(TopBar::Hit::kSettings);
+        clickAt(p.x, p.y);
+    } });
+    a.push_back({ 21.9, [=, this] {
+        float2 p = mTopBar.statusAnchor(TopBar::Hit::kSettings);
+        clickAt(p.x - 60.0f, p.y + 5.0f + 22.0f * 2.5f);
+    } });
+    // the last desktop: the landscape has moved over with the camera
+    a.push_back({ 22.4, [=, this] { mMenu.close(); float2 p = mTopBar.workspaceCenter(3); clickAt(p.x, p.y); } });
     // steps run in time order whatever order they were listed in
     std::stable_sort(a.begin(), a.end(), [](auto const& x, auto const& y) { return x.at < y.at; });
 }
@@ -712,6 +922,31 @@ void Shell::frame(float dt) {
         }
     }
     if (mOptions.autoplay) runAutoplay();
+    // the frame rate the settings menu can show, counted over half seconds
+    ++mFpsFrames;
+    mFpsTime += dt;
+    if (mFpsTime >= 0.5) {
+        mFpsShown = int(std::lround(mFpsFrames / mFpsTime));
+        mFpsFrames = 0;
+        mFpsTime = 0;
+    }
+    // a window dragged against the left or right edge of the screen for a moment is carried
+    // over to the desktop on that side
+    if (mDrag == Drag::Move && mDragWindow) {
+        bool left = mPointerX <= 2.0f, right = mPointerX >= mScreen.wPt - 2.0f;
+        if (!left && !right) {
+            mEdgeArmed = true;
+            mEdgeTime = 0;
+        } else if (mEdgeArmed) {
+            mEdgeTime += dt;
+            int ws = mWm.workspace() + (left ? -1 : 1);
+            if (mEdgeTime > 0.4f && ws >= 0 && ws < WindowManager::kWorkspaceCount) {
+                carryToWorkspace(mDragWindow, ws);
+                mEdgeArmed = false;
+                mEdgeTime = 0;
+            }
+        }
+    }
     mBackend->setOutputScale(mScreen.dpr);
     mBackend->dispatch();
     if (!mUiScale.settled(1e-4f)) {
@@ -748,13 +983,24 @@ void Shell::frame(float dt) {
     ts.clock = clockString();
     ts.battery = mBattery;
     ts.charging = mCharging;
+    ts.fps = mSettings.fps ? mFpsShown : -1;
+    if (mMenu.isOpen()) {
+        if (mMenu.owner() == kSettingsMenu) ts.openStatus = TopBar::Hit::kSettings;
+        else ts.openMenu = mMenu.owner();
+    }
     if (!mDirect) mTopBar.update(*mGfx, t, dt, mScreen, ts);
+    if (fullscreenOnTop()) mMenu.close();
+    if (mMenu.isOpen()) {   // (the UI scale may have moved the menu bar's items)
+        float2 an = mMenu.owner() == kSettingsMenu ? mTopBar.statusAnchor(TopBar::Hit::kSettings) : mTopBar.menuAnchor(mMenu.owner());
+        mMenu.setAnchor(an.x, an.y);
+    }
+    mMenu.update(*mGfx, dt, mScreen, mTheme);
 
     mWindows.update(*mGfx, t, dt, mWm, mScreen, mDock);
 
     float2 p{ 0.0f };
     if (mPointerX >= 0) p = { mPointerX / mScreen.wPt * 2.0f - 1.0f, mPointerY / mScreen.hPt * 2.0f - 1.0f };
-    if (!mDirect) mBackground.update(*mGfx, t, dt, p, mScreen);
+    if (!mDirect) mBackground.update(*mGfx, t, dt, p, mScreen, mWindows.scroll());
 
     if (mRenderer->beginFrame(mSwapChain)) {
         ++mPerfFrames;
@@ -764,6 +1010,9 @@ void Shell::frame(float dt) {
             mOverlayView->setVisibleLayers(0xff, WindowLayer::kDirectLayer);
             ++mPerfDirectFrames;
         } else {
+            if (mBackground.wantsEnvironmentCapture())
+                mBackground.captureEnvironment(*mRenderer, mEnv.skybox(), mEnv.indirectLight(), mEnv.sun(),
+                                               mView->getFogOptions());
             mRenderer->render(mView);
             mOverlayView->setBlendMode(View::BlendMode::TRANSLUCENT);
             mOverlayView->setVisibleLayers(0xff, 0x1 | WindowLayer::kDirectLayer);
@@ -838,6 +1087,7 @@ void Shell::shutdown() {
     mBackend.reset();   // frees client textures: before Gfx and the engine go
     mDock.destroy(*mGfx);
     mTopBar.destroy(*mGfx);
+    mMenu.destroy(*mGfx);
     mBackground.destroy(*mGfx);
     mScene->setSkybox(nullptr);
     mScene->setIndirectLight(nullptr);

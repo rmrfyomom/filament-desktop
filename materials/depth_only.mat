@@ -5,12 +5,20 @@ material {
     shadingModel : unlit,
     colorWrite : false,
     depthWrite : true,
-    parameters : [ { type : float, name : unused } ]
+    parameters : [
+        { type : float, name : unused },
+        { type : float2, name : clipX }   // drawn only between these screen x (0..1), if apart
+    ]
 }
 
 fragment {
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
+        {   // outside its clip range: not drawn
+            float2 clip = materialParams.clipX;
+            float fx = getNormalizedViewportCoord().x;
+            if (clip.y > clip.x && (fx < clip.x || fx > clip.y)) discard;
+        }
         material.baseColor = float4(0.0);
     }
 }

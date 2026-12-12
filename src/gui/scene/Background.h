@@ -4,7 +4,11 @@
 #include "scene/Screen.h"
 #include "scene/Theme.h"
 
+#include <filament/View.h>
+
 #include <vector>
+
+namespace filament { class Camera; class IndirectLight; class Renderer; class RenderTarget; class Scene; class Skybox; }
 
 namespace fd {
 
@@ -21,8 +25,19 @@ class Background {
 public:
     void create(Gfx& gfx, Theme const& theme, Bitmap const& sand, Bitmap const& sunsetSky);
     void setTheme(Theme const& theme);
-    void update(Gfx& gfx, float t, float dt, float2 pointer /* -1..1 */, Screen const& screen);
+    // desktop: which desktop is on screen (fractional while sliding between them); the camera
+    // moves sideways with it, so the landscape shifts the other way, the near parts most
+    void update(Gfx& gfx, float t, float dt, float2 pointer /* -1..1 */, Screen const& screen, float desktop = 0.0f);
     void destroy(Gfx& gfx);
+
+    // The bubbles reflect the real surroundings: the sea floor, the water surface and the sky
+    // above it (sun and light rays) rendered into a cube map from where they rise. Done once
+    // per theme, inside a frame, before the main view (call after update()).
+    bool wantsEnvironmentCapture() const { return mSea && mCaptureDirty; }
+    // (with the scene's sky, ambient light and sun: they are rebuilt with each theme)
+    void captureEnvironment(filament::Renderer& renderer, filament::Skybox* sky, filament::IndirectLight* ibl, Entity sun,
+                            filament::View::FogOptions const& fog);
+    void releaseEnvironment();   // before the scene's sky, ambient light and sun are destroyed
 
 private:
     struct Bubble {
@@ -40,6 +55,15 @@ private:
     filament::MaterialInstance* mDunesMi = nullptr;
     filament::Texture* mSandTex = nullptr;
     std::vector<Bubble> mBubbles;
+    // what the bubbles reflect (see captureEnvironment)
+    filament::Scene* mCaptureScene = nullptr;
+    filament::Texture *mEnvCube = nullptr, *mCaptureDepth = nullptr;
+    filament::RenderTarget* mCaptureTarget[6] = {};
+    filament::View* mCaptureView[6] = {};
+    filament::Camera* mCaptureCamera[6] = {};
+    Entity mCaptureCameraEntity[6];
+    bool mCaptureDirty = true;
+    Entity mCaptureSun;
     Mesh mSurface;
     filament::MaterialInstance* mSurfaceMi = nullptr;
     // dark: the dunes, and the sun and stars in front of the sky
@@ -52,8 +76,10 @@ private:
     filament::MaterialInstance* mSunMi = nullptr;
     filament::MaterialInstance* mStarMi = nullptr;
     filament::Texture* mGlowTex = nullptr;
+    filament::Texture* mRollTex = nullptr;   // the rolling sand's heights
     float mStarAspect = 0.0f;   // the screen shape the star mesh was laid out for
     Theme::Sunset mSunset;
+    double mTravel = 0.0;       // how far the sand has rolled
     float mPitch = 0.0f;
     bool mSea = true;
     float2 mParallax{ 0.0f };

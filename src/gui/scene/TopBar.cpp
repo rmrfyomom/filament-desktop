@@ -57,30 +57,32 @@ void TopBar::create(Gfx& gfx, Theme const& theme, Screen const& screen) {
     miHighlight = gfx.instance(Mat::SoftShadow);
     mHighlight = gfx.createRenderable(gfx.quad, miHighlight, { .priority = 2 });
 
-    mLogo.create(gfx);
+    // every text and symbol is crisp: drawn 1:1 in device pixels by the overlay view
+    mLogo.create(gfx, {}, 4, true);
+    mFps.create(gfx, {}, 4, true);
 
     for (int i = 0; i < 4; ++i) {
         Pill p;
         p.mi = gfx.instance(Mat::SoftShadow);
         p.entity = gfx.createRenderable(gfx.quad, p.mi, { .priority = 2 });
-        p.number.create(gfx);
+        p.number.create(gfx, {}, 4, true);
         mPills.push_back(std::move(p));
     }
 
     mMenus.resize(1 + std::size(kMenuTitles));
     for (size_t i = 0; i < mMenus.size(); ++i) {
-        mMenus[i].label.create(gfx);
+        mMenus[i].label.create(gfx, {}, 4, true);
         mMenus[i].kind = Hit::Menu;
         mMenus[i].index = int(i);
     }
-    // status, right to left: clock, control centre, wifi, battery, search
-    mStatus.resize(6);
+    // status, right to left: clock, control centre, wifi, battery, search, theme, settings
+    mStatus.resize(7);
     for (size_t i = 0; i < mStatus.size(); ++i) {
-        mStatus[i].label.create(gfx);
+        mStatus[i].label.create(gfx, {}, 4, true);
         mStatus[i].kind = Hit::Status;
         mStatus[i].index = int(i);
     }
-    mStatus[3].extra.create(gfx);
+    mStatus[3].extra.create(gfx, {}, 4, true);
 }
 
 void TopBar::setTheme(Theme const& theme) {
@@ -93,7 +95,8 @@ void TopBar::setTheme(Theme const& theme) {
 }
 
 void TopBar::placeLabel(Gfx& gfx, Label& l, float cx, float cy, float z, Screen const& s) {
-    gfx.setTransform(l.entity, l.transformAt(s.toWorld(cx, cy, z), kUnitsPerPt * s.scaleAt(z)));
+    float2 c = l.crispCenter(cx, cy, s.dpr);   // texels on device pixels
+    gfx.setTransform(l.entity, l.transformAt(s.toWorld(c.x, c.y, z), kUnitsPerPt * s.scaleAt(z)));
 }
 
 void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State const& st) {
@@ -192,6 +195,7 @@ void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State con
                 s.label.setSymbol(gfx, mTheme.kind == Theme::Kind::Dark ? "sun.max.fill" : "moon.fill", 13.0f, 500,
                                   ic, dpr);
                 break;
+            case Hit::kSettings: s.label.setSymbol(gfx, "gearshape", 13.0f, 500, ic, dpr); break;
         }
         float w = s.label.widthPt + (i == 3 ? s.extra.widthPt + 2.0f : 0.0f);
         s.w = w;
@@ -205,8 +209,22 @@ void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State con
         rx -= w + kSpacing;
     }
 
-    // ---- hover highlight that glides between items
+    // the frame rate, when asked for, left of the status items
+    if (st.fps >= 0) {
+        TextStyle fs = primary;
+        fs.size = 12.0f;
+        fs.weight = 600;
+        mFps.setText(gfx, std::to_string(st.fps) + " fps", fs, dpr);
+        mFps.setOpacity(1.0f);
+        placeLabel(gfx, mFps, rx + kSpacing * 0.3f - mFps.widthPt * 0.5f, cy, labelZ, screen);
+    } else {
+        mFps.setOpacity(0.0f);
+    }
+
+    // ---- hover highlight that glides between items (and stays on an open menu's title)
     Hit h = hitTest(mPointerX, mPointerY);
+    if (st.openMenu >= 0) h = { Hit::Menu, st.openMenu };
+    else if (st.openStatus >= 0) h = { Hit::Status, st.openStatus };
     Item const* hi = nullptr;
     if (h.kind == Hit::Menu) hi = &mMenus[size_t(h.index)];
     if (h.kind == Hit::Status) hi = &mStatus[size_t(h.index)];
@@ -270,6 +288,7 @@ void TopBar::destroy(Gfx& gfx) {
     gfx.destroyEntity(mBarShadow);
     gfx.destroyEntity(mHighlight);
     mLogo.destroy(gfx);
+    mFps.destroy(gfx);
     for (auto& p : mPills) {
         gfx.destroyEntity(p.entity);
         p.number.destroy(gfx);

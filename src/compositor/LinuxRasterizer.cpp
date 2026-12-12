@@ -106,6 +106,7 @@ char const* linuxSymbolName(std::string const& sf) {
         { "folder.fill", "folder-symbolic" },
         { "trash.fill", "user-trash-symbolic" },
         { "gearshape.fill", "emblem-system-symbolic" },
+        { "gearshape", "preferences-system-symbolic" },
         { "globe.americas.fill", "web-browser-symbolic" },
         { "music.note", "audio-x-generic-symbolic" },
     };

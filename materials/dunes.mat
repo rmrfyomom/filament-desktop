@@ -1,6 +1,8 @@
 // Sunset dunes (dark theme): black sand drawn only by its contour lines, rows across the view
 // spaced in proportion to their distance (so they keep about the same spacing on screen):
-// every dune shows as a stack of wavy lines. The lines glow
+// every dune shows as a stack of wavy lines. The near sand rolls towards the viewer, its
+// lines with it, endlessly: its dunes rise out of the sand ahead of the far ones (which stay
+// put) and sink back as they pass beneath the viewer. The lines glow
 // gold in front of the sun, turning coral, pink and magenta out to the sides. They glow
 // faintly everywhere, more on slopes turned to the low sun ahead and along the crests (rim),
 // golden on the far sand just below the sun; right in front of the sun they are dimmer
@@ -17,6 +19,10 @@ material {
         { type : float3, name : stops },         // horizontal tangent where each is reached
         { type : float,  name : spacing },       // between lines, as a fraction of their distance
         { type : float,  name : eyeZ },          // the viewer's z (object space)
+        { type : float4, name : rolling },       // how much sand rolls, by distance: none .. full .. full .. none
+        { type : sampler2d, name : rollMap },    // the rolling sand: one tile of heights, wrapping along z ...
+        { type : float2, name : rollTile },      // ... this wide (about x = 0) and long
+        { type : float2, name : scroll },        // how far it has rolled, for the dunes and the lines
         { type : float4, name : light },         // base, towards the sun, rim, rim power
         { type : float2, name : glare },         // in front of the sun: brightness, half width (tangent)
         { type : float3, name : sunPos },        // the sun, relative to the camera (world units)
@@ -24,17 +30,55 @@ material {
         { type : float4, name : fade }           // black .. full: camera distance (xy), view tangent y (zw)
     ],
     variables : [ objPos, sandNormal ],
-    requires : [ position, tangents ]
+    requires : [ position, tangents, uv0 ]
 }
 
 vertex {
+    // height of the rolling sand at (x, z) of the ground as it lies at the start (zg = z - how
+    // far it has rolled): a tile of dunes made once (Background.cpp: rollingSand), scrolled
+    // past over and over
+    float rollingSand(highp float x, highp float zg) {
+        highp float2 uv = float2(x / materialParams.rollTile.x + 0.5, zg / materialParams.rollTile.y);
+        return textureLod(materialParams_rollMap, uv, 0.0).r;
+    }
+
+    // how much of it there is, by distance: it rises out of the sand as it comes, and sinks
+    // back before it can grow over the viewer
+    float rollingAmount(highp float z) {
+        float d = materialParams.eyeZ - z;
+        float4 r = materialParams.rolling;
+        return smoothstep(r.x, r.y, d) * (1.0 - smoothstep(r.z, r.w, d));
+    }
+
     void materialVertex(inout MaterialVertexInputs material) {
-        material.objPos = float4(getPosition().xyz, 0.0);
+        highp float3 p = getPosition().xyz;
+        float2 slope = material.uv0;   // of the dunes that stay put
+        float m = rollingAmount(p.z);
+        if (m > 0.0) {
+            const float e = 0.5;   // about a texel of the tile
+            highp float zg = p.z - materialParams.scroll.x;
+            float h = m * rollingSand(p.x, zg);
+            float hx = m * rollingSand(p.x + e, zg);
+            float hz = rollingAmount(p.z + e) * rollingSand(p.x, zg + e);
+            p.y += h;
+            slope += float2(hx - h, hz - h) / e;
+        }
+        material.worldPosition = mulMat4x4Float3(getWorldFromModelMatrix(), p);
+        float3 n = normalize(float3(-slope.x, 1.0, -slope.y));
+        material.worldNormal = normalize(getWorldFromModelNormalMatrix() * n);
+        material.objPos = float4(p, 0.0);
         material.sandNormal = float4(material.worldNormal, 0.0);
     }
 }
 
 fragment {
+    // how much of a pixel `fw` lines wide is covered by the line nearest to g (lines at whole g)
+    float contourLine(highp float g, float fw) {
+        float d = (0.5 - abs(fract(g) - 0.5)) / fw;   // pixels from the line
+        float line = 1.0 - smoothstep(0.3, 0.9, d);
+        return mix(line, min(fw * 1.1, 0.85), smoothstep(0.3, 0.7, fw));
+    }
+
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
         highp float3 v = getWorldPosition() - getWorldCameraPosition();
@@ -58,13 +102,17 @@ fragment {
 
         // contour lines about a pixel and a half wide; where they crowd closer than a few
         // pixels they merge into their average (a glowing haze far away)
-        // (measured in pixels of a 959 pixel high picture, whatever the output's resolution)
-        highp float g = log(max(materialParams.eyeZ - variable_objPos.z, 1.0)) / materialParams.spacing;
-        float fw = max(fwidth(g) * getResolution().y / 959.0, 1e-4);   // lines per pixel
-        float d = abs(fract(g) - 0.5);
-        d = (0.5 - d) / fw;                      // pixels from the nearest line
-        float line = 1.0 - smoothstep(0.3, 0.9, d);
-        line = mix(line, min(fw * 1.1, 0.85), smoothstep(0.3, 0.7, fw));
+        // (measured in pixels of a 959 pixel high picture, whatever the output's resolution).
+        // The lines lie on the sand and roll with it, every `spacing` of their distance apart:
+        // one every kLine * 2^k units, every other one fading out as they get further away.
+        #define kLine 0.4375
+        highp float dist0 = max(materialParams.eyeZ - variable_objPos.z, 1.0);
+        highp float zg = variable_objPos.z - materialParams.scroll.y;
+        float level = clamp(log2(materialParams.spacing * dist0 / kLine), 0.0, 3.999);
+        float k = floor(level);
+        highp float gap = kLine * exp2(k);
+        float fw = max(fwidth(zg) / gap * getResolution().y / 959.0, 1e-4);   // lines per pixel
+        float line = mix(contourLine(zg / (2.0 * gap), 0.5 * fw), contourLine(zg / gap, fw), 1.0 - (level - k));
 
         float lum = materialParams.light.x + materialParams.light.y * diffuse + materialParams.light.z * rim;
         lum *= mix(materialParams.glare.x, 1.0, smoothstep(0.0, materialParams.glare.y, tx));

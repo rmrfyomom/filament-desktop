@@ -43,6 +43,7 @@ public:
     static constexpr uint8_t kDirectLayer = 0x2;   // overlay layer drawn in direct mode
     void setInteractive(WindowId id) { mInteractive = id; }   // visuals track the WM rect exactly
     void setHover(Hit const& h) { mHover = h; }
+    float scroll() const { return mScroll.value; }   // desktops slid by (0 = the first, 1 = the second ...)
 
 private:
     enum class Phase { Opening, Live, Closing, Minimizing, Minimized, Restoring };
@@ -77,15 +78,19 @@ private:
         float lastX = 0, lastY = 0;
         int workspace = 0;
         bool visible = true;
+        // carried to the desktop being switched to: it stays put on screen while the desktops
+        // slide past behind it
+        bool pinned = false;
+        filament::MaterialInstance* miDepth = nullptr;
     };
 
     View& createView(Gfx& gfx, Window const& w, Dock const& dock);
     void destroyView(Gfx& gfx, View& v);
     Rect visualRect(View const& v) const;
+    float slotOffset(View const& v) const;   // where its desktop is on screen (points)
 
     Theme mTheme;
     ClientBackend* mBackend = nullptr;
-    filament::MaterialInstance* mDepthMi = nullptr;
     std::map<WindowId, View> mViews;
     Spring mScroll{ 0, 140, 22 };
     WindowId mInteractive = kNoWindow;

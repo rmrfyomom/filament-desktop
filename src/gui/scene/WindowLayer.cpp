@@ -43,7 +43,6 @@ void WindowLayer::setTheme(Theme const& theme) {
 void WindowLayer::create(Gfx& gfx, Theme const& theme, ClientBackend* backend) {
     mTheme = theme;
     mBackend = backend;
-    mDepthMi = gfx.instance(Mat::DepthOnly);
 }
 
 WindowLayer::View& WindowLayer::createView(Gfx& gfx, Window const& w, Dock const& dock) {
@@ -64,7 +63,8 @@ WindowLayer::View& WindowLayer::createView(Gfx& gfx, Window const& w, Dock const
     v.box.create(gfx.engine(), float2{ w.rect.w * k * 0.5f, w.rect.h * k * 0.5f }, kRadius, kThick, 10);
     v.slab = gfx.createRenderable(v.box.mesh(), v.miSlab, {}, v.root);
     // overlay view: the slab again, depth only, so it hides other windows' content behind it ...
-    v.occluder = gfx.createRenderable(v.box.mesh(), mDepthMi, { .overlay = true }, v.root);
+    v.miDepth = gfx.instance(Mat::DepthOnly);
+    v.occluder = gfx.createRenderable(v.box.mesh(), v.miDepth, { .overlay = true }, v.root);
     // ... and the content itself, shown once the client has drawn something
     v.miContent = gfx.instance(Mat::Content);
     v.miContent->setParameter("image", gfx.whiteTexture(), gfx.sampler(false));
@@ -118,13 +118,20 @@ void WindowLayer::destroyView(Gfx& gfx, View& v) {
     // then the material instances: Filament keeps committing live ones, and a texture they
     // still name (the client's, freed later by the backend) must not outlive them
     auto& engine = gfx.engine();
-    for (filament::MaterialInstance* mi : { v.miSlab, v.miContent, v.miStrip, v.miShadow, v.miBtn[0], v.miBtn[1], v.miBtn[2] })
+    for (filament::MaterialInstance* mi : { v.miSlab, v.miContent, v.miStrip, v.miShadow, v.miDepth, v.miBtn[0], v.miBtn[1], v.miBtn[2] })
         gfx.release(mi);
     if (v.stripTex) engine.destroy(v.stripTex);
 }
 
+float WindowLayer::slotOffset(View const& v) const {
+    // the desktops lie side by side, 80 points apart; a window being dragged, or carried to
+    // the desktop being switched to, stays where it is on screen
+    if (v.id == mInteractive || v.pinned) return 0.0f;
+    return (float(v.workspace) - mScroll.value) * (mScreen.wPt + 80.0f);
+}
+
 Rect WindowLayer::visualRect(View const& v) const {
-    float off = (float(v.workspace) - mScroll.value) * (mScreen.wPt + 80.0f);
+    float off = slotOffset(v);
     // whole device pixels, so a settled window's content lands exactly on the pixel grid
     float d = std::max(mScreen.dpr, 1.0f);
     auto snap = [d](float x) { return std::round(x * d) / d; };
@@ -142,6 +149,10 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
         Window const* w = wm.find(id);
         auto it = mViews.find(id);
         View& v = it == mViews.end() ? createView(gfx, *w, dock) : it->second;
+        // moved to the desktop being switched to while on screen: carried along
+        if (w->workspace != v.workspace && w->workspace == wm.workspace() && v.visible &&
+            std::abs(float(v.workspace) - mScroll.value) < 0.5f)
+            v.pinned = true;
         v.workspace = w->workspace;
         if (w->minimized && (v.phase == Phase::Opening || v.phase == Phase::Live || v.phase == Phase::Restoring)) {
             v.phase = Phase::Minimizing;
@@ -162,6 +173,8 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
 
     mScroll.target = float(wm.workspace());
     mScroll.update(dt);
+    for (auto& [id, v] : mViews)
+        if (v.pinned && std::abs(mScroll.value - float(v.workspace)) < 0.01f) v.pinned = false;
     mRevealSpring.target = mReveal ? 1.0f : 0.0f;
     mRevealSpring.update(dt);
     mRevealAmount = clamp01(mRevealSpring.value);
@@ -368,6 +381,14 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
         }
         v.title.setOpacity(chrome);
         gfx.setTransform(v.title.entity, v.title.transformAt(float3{ 0, by, frontZ + 0.003f }, k));
+
+        // nothing of it shows outside its own desktop (a window pushed past the screen's edge
+        // must not peek into the next one); 0..1 across the screen
+        float slot = slotOffset(v) / screen.wPt;
+        float2 clip{ slot, slot + 1.0f };
+        for (filament::MaterialInstance* mi : { v.miSlab, v.miContent, v.miStrip, v.miDepth, v.miBtn[0], v.miBtn[1],
+                                                v.miBtn[2], v.glyphs[0].mi, v.glyphs[1].mi, v.glyphs[2].mi, v.title.mi })
+            mi->setParameter("clipX", clip);
     }
     for (WindowId id : dead) {
         destroyView(gfx, mViews[id]);
@@ -382,6 +403,7 @@ WindowLayer::Hit WindowLayer::hitTest(float x, float y, WindowManager const& wm)
         if (vi == mViews.end()) continue;
         View const& v = vi->second;
         if (v.phase == Phase::Minimized || v.phase == Phase::Minimizing || v.phase == Phase::Closing) continue;
+        if (v.workspace != wm.workspace() && !v.pinned && v.id != mInteractive) continue;
         Rect r = visualRect(v);
         Window const* w = wm.find(v.id);
         if (w && w->fullscreen) {

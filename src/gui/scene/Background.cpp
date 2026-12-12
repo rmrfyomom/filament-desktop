@@ -2,7 +2,14 @@
 
 #include "util/Anim.h"
 
+#include <filament/Camera.h>
+#include <filament/RenderTarget.h>
+#include <filament/Renderer.h>
+#include <filament/Scene.h>
+#include <filament/Texture.h>
+#include <filament/Viewport.h>
 #include <math/half.h>
+#include <utils/EntityManager.h>
 #include <math/mat4.h>
 
 #include <algorithm>
@@ -38,7 +45,7 @@ MeshData makeTerrain(int nx, int nz, float x0, float x1, float z0, float z1) {
             float3 dz = pos(x, z + e) - pos(x, z - e);
             m.positions.push_back(p);
             m.normals.push_back(normalize(cross(dz, dx)));
-            m.uvs.push_back({ float(i) / nx, float(j) / nz });
+            m.uvs.push_back({ dx.y / (2.0f * e), dz.y / (2.0f * e) });
         }
     }
     for (int j = 0; j < nz; ++j)
@@ -146,13 +153,6 @@ std::vector<Ridge> sunsetRidges(float pitch) {
         // the dunes on the right
         { { { 850, 610, 240 }, { 1000, 580, 240 }, { 1100, 553, 240 }, { 1200, 539, 240 }, { 1300, 522, 240 },
             { 1400, 510, 240 }, { 1500, 497, 240 }, { 1560, 496, 240 }, { 1640, 504, 240 }, { 2000, 515, 240 } }, 40.0f, 60.0f, 80.0f },
-        // the long ridge sweeping from the bottom of the sun up to the right
-        { { { 250, 700, 62 }, { 450, 705, 62 }, { 600, 740, 60 }, { 700, 752, 58 }, { 800, 753, 58 },
-            { 900, 745, 60 }, { 1000, 722, 65 }, { 1100, 690, 72 }, { 1200, 648, 80 }, { 1300, 605, 90 },
-            { 1390, 566, 100 }, { 1460, 580, 105 }, { 1550, 598, 110 }, { 2000, 600, 115 } }, 12.0f, 25.0f },
-        // the dune in the bottom left corner
-        { { { -300, 760, 45 }, { 0, 740, 45 }, { 100, 716, 45 }, { 200, 700, 47 }, { 350, 686, 50 },
-            { 450, 695, 52 }, { 560, 730, 55 }, { 650, 770, 55 } }, 12.0f, 25.0f },
     };
     std::vector<Ridge> ridges;
     for (auto const& tr : kTraces) {
@@ -165,9 +165,16 @@ std::vector<Ridge> sunsetRidges(float pitch) {
 }
 
 constexpr float kSunsetBase = -3.0f;   // the valleys between the dunes
-
-// Smooth value noise, about -1..1.
-float valueNoise(float x, float y) {
+// The near sand rolls towards the viewer (dunes.mat), by distance: it rises out of the sand
+// between the last two distances (in front of the ridges above, which stay where they are) and
+// sinks back between the first two, before it can grow over the viewer.
+constexpr float4 kRolling{ 25.0f, 60.0f, 110.0f, 160.0f };
+// It is one tile of dunes, kRollTile.y long, scrolled past over and over (its far end joins
+// its near end), kRollTile.x wide about the middle; its contour lines repeat every kLineRepeat.
+constexpr float2 kRollTile{ 280.0f, 1280.0f };
+constexpr double kLineRepeat = 14.0;
+// Smooth value noise, about -1..1; repeating every `period` along y, if given.
+float valueNoise(float x, float y, int period = 0) {
     auto hash = [](int i, int j) {
         uint32_t h = uint32_t(i) * 374761393u + uint32_t(j) * 668265263u;
         h = (h ^ (h >> 13)) * 1274126177u;
@@ -176,7 +183,9 @@ float valueNoise(float x, float y) {
     int i = int(std::floor(x)), j = int(std::floor(y));
     float fx = x - float(i), fy = y - float(j);
     float u = fx * fx * (3.0f - 2.0f * fx), v = fy * fy * (3.0f - 2.0f * fy);
-    float a = hash(i, j), b = hash(i + 1, j), c = hash(i, j + 1), d = hash(i + 1, j + 1);
+    int j1 = j + 1;
+    if (period > 0) j = ((j % period) + period) % period, j1 = ((j1 % period) + period) % period;
+    float a = hash(i, j), b = hash(i + 1, j), c = hash(i, j1), d = hash(i + 1, j1);
     return (a * (1.0f - u) + b * u) * (1.0f - v) + (c * (1.0f - u) + d * u) * v;
 }
 
@@ -187,11 +196,13 @@ float sunsetHeight(std::vector<Ridge> const& ridges, float x, float z) {
     float dist = std::max(kEyeBack - z, 1.0f);
     float u = x / dist, v = std::log(dist);
     float ripple = valueNoise(u * 9.0f + 3.1f, v * 7.0f) + 0.5f * valueNoise(u * 21.0f - 1.7f, v * 15.0f + 4.2f);
-    return h + ripple * dist * 0.0045f;
+    // (near by, the rolling sand brings its own)
+    return h + ripple * dist * 0.0045f * smoothstep(kRolling.z, kRolling.w, dist);
 }
 
-// The sunset dunes, laid out evenly on screen: columns at fixed view angles, rows denser
-// close to the viewer.
+// The sunset dunes that stay put, laid out evenly on screen: columns at fixed view angles, rows
+// denser close to the viewer. uv holds the slope (height per unit x, per unit z): the rolling
+// sand is added on top of it (dunes.mat).
 MeshData makeSunsetDunes(float pitch) {
     auto ridges = sunsetRidges(pitch);
     constexpr int nx = 300, nz = 200;
@@ -209,7 +220,7 @@ MeshData makeSunsetDunes(float pitch) {
             float3 dz = pos(x, z + e) - pos(x, z - e);
             m.positions.push_back(p);
             m.normals.push_back(normalize(cross(dz, dx)));
-            m.uvs.push_back({ float(i) / nx, float(j) / nz });
+            m.uvs.push_back({ dx.y / (2.0f * e), dz.y / (2.0f * e) });
         }
     }
     for (int j = 0; j < nz; ++j)
@@ -232,6 +243,68 @@ void addSkyQuad(MeshData& m, float2 centre, float half, float2 uvBase) {
     }
     m.indices.insert(m.indices.end(), { base, uint16_t(base + 1), uint16_t(base + 2), uint16_t(base + 2),
                                         uint16_t(base + 1), uint16_t(base + 3) });
+}
+
+// The rolling sand's tile: long ridges across the view, wavy, broken, of varying height, each
+// steeper on the side facing the viewer; and ripples. Every one of its patterns repeats along
+// z within the tile, so its ends join.
+float rollingSand(float x, float z) {
+    constexpr float kGap = 40.0f;                          // one ridge every so often ...
+    const float kRidges = kRollTile.y / kGap;              // ... this many in the tile
+    auto hash = [](float n) {                              // 0..1
+        n = n * 0.1031f - std::floor(n * 0.1031f);
+        n *= n + 33.33f;
+        n *= n + n;
+        return n - std::floor(n);
+    };
+    auto wrap = [](float v, float period) { return v - period * std::floor(v / period); };
+    float cell = std::floor(z / kGap), sum = 0.0f;
+    // a crest wanders up to a gap from its place, its back reaches ~1.8 gaps further
+    for (int j = -3; j <= 4; ++j) {
+        float i = cell + float(j), id = wrap(i, kRidges) * 7.0f;
+        float r0 = hash(id), r1 = hash(id + 1.0f), r2 = hash(id + 2.0f), r3 = hash(id + 3.0f), r4 = hash(id + 4.0f);
+        if (r0 < 0.12f) continue;   // now and then a gap
+        float crest = i * kGap + (r1 - 0.5f) * 0.5f * kGap + 25.0f * std::sin(x / 40.0f + r2 * 6.2832f) +
+                      6.0f * std::sin(x / 19.0f + r3 * 6.2832f);
+        float along = 0.35f + 0.65f * smoothstep(-0.8f, 1.0f, std::sin(x / (40.0f + 40.0f * r1) + r0 * 20.0f));
+        // (never as high as the eye, 10.2 above the valleys)
+        float height = (3.5f + 4.5f * r4) * along;
+        float dz = z - crest;
+        float w = (dz > 0.0f ? 10.0f : 22.0f) * (0.8f + 0.4f * r2);
+        float g = height * std::exp(-dz * dz / (w * w));
+        sum += g * g * g * g;   // where ridges meet, about the taller one
+    }
+    float h = std::pow(sum, 0.25f);
+    // ripples, repeating along z with the tile
+    h += 0.25f * valueNoise(x / 6.0f + 3.1f, z / 8.0f, int(kRollTile.y / 8.0f));
+    h += 0.12f * valueNoise(x / 2.5f - 1.7f, z / 4.0f, int(kRollTile.y / 4.0f));
+    return h;
+}
+
+// The tile baked into a texture of heights (r16f; wraps along z, dunes.mat samples it)
+filament::Texture* makeRollingSand(filament::Engine& engine) {
+    using filament::Texture;
+    using filament::math::half;
+    constexpr uint32_t w = 512, h = 2048;
+    auto* data = static_cast<half*>(std::malloc(size_t(w) * h * sizeof(half)));
+    for (uint32_t j = 0; j < h; ++j) {
+        float z = (float(j) + 0.5f) / h * kRollTile.y;
+        for (uint32_t i = 0; i < w; ++i) {
+            float x = ((float(i) + 0.5f) / w - 0.5f) * kRollTile.x;
+            data[size_t(j) * w + i] = half(rollingSand(x, z));
+        }
+    }
+    Texture* tex = Texture::Builder()
+                       .width(w)
+                       .height(h)
+                       .levels(1)
+                       .format(Texture::InternalFormat::R16F)
+                       .sampler(Texture::Sampler::SAMPLER_2D)
+                       .build(engine);
+    tex->setImage(engine, 0,
+                  Texture::PixelBufferDescriptor(data, size_t(w) * h * sizeof(half), Texture::Format::R,
+                                                 Texture::Type::HALF, [](void* p, size_t, void*) { std::free(p); }));
+    return tex;
 }
 
 // The glow around the sun: the reference picture's sky without its stars (and filled in under
@@ -331,7 +404,7 @@ void Background::create(Gfx& gfx, Theme const& th, Bitmap const& sand, Bitmap co
     mDunesMi->setParameter("sandFade", float2{ -95.0f, 6.0f });
     // No shadows on the sea floor: nothing visibly casts onto it (it sits far behind the UI),
     // and soft shadows over half the screen cost more than the rest of the background.
-    gfx.createRenderable(mDunes, mDunesMi, { .castShadows = false, .receiveShadows = false }, mSeaGroup);
+    Entity floor = gfx.createRenderable(mDunes, mDunesMi, { .castShadows = false, .receiveShadows = false }, mSeaGroup);
 
     // the water surface overhead
     mSurface = gfx.upload(makePlane(-300.0f, 300.0f, -320.0f, 60.0f, 40, 40));
@@ -339,6 +412,52 @@ void Background::create(Gfx& gfx, Theme const& th, Bitmap const& sand, Bitmap co
     mSurfaceMi->setParameter("fadeRange", float2{ 25.0f * kDepthScale, 170.0f * kDepthScale });
     Entity surf = gfx.createRenderable(mSurface, mSurfaceMi, { .priority = 1, .culling = false }, mSeaGroup);   // under all UI
     gfx.setTransform(surf, mat4f::translation(float3{ 0.0f, kSurfaceY, 0.0f }));
+
+    // the bubbles' surroundings, rendered into a cube map they reflect: the floor and the
+    // surface (and the sky, set when captured), seen from the middle of where they rise
+    {
+        using namespace filament;
+        Engine& engine = gfx.engine();
+        constexpr uint32_t kSize = 256;
+        mCaptureScene = engine.createScene();
+        mCaptureScene->addEntity(floor);
+        mCaptureScene->addEntity(surf);
+        mEnvCube = Texture::Builder()
+                       .width(kSize)
+                       .height(kSize)
+                       .levels(1)
+                       .sampler(Texture::Sampler::SAMPLER_CUBEMAP)
+                       .format(Texture::InternalFormat::RGBA16F)
+                       .usage(Texture::Usage::COLOR_ATTACHMENT | Texture::Usage::SAMPLEABLE)
+                       .build(engine);
+        mCaptureDepth = Texture::Builder()
+                            .width(kSize)
+                            .height(kSize)
+                            .levels(1)
+                            .format(Texture::InternalFormat::DEPTH24)
+                            .usage(Texture::Usage::DEPTH_ATTACHMENT)
+                            .build(engine);
+        for (int i = 0; i < 6; ++i) {
+            mCaptureTarget[i] = RenderTarget::Builder()
+                                    .texture(RenderTarget::AttachmentPoint::COLOR, mEnvCube)
+                                    .face(RenderTarget::AttachmentPoint::COLOR, Texture::CubemapFace(i))
+                                    .texture(RenderTarget::AttachmentPoint::DEPTH, mCaptureDepth)
+                                    .build(engine);
+            mCaptureCameraEntity[i] = utils::EntityManager::get().create();
+            mCaptureCamera[i] = engine.createCamera(mCaptureCameraEntity[i]);
+            mCaptureCamera[i]->setProjection(90.0, 1.0, 0.1, 700.0 * kDepthScale, Camera::Fov::VERTICAL);
+            mCaptureCamera[i]->setExposure(kExposure);
+            View* v = engine.createView();
+            v->setScene(mCaptureScene);
+            v->setCamera(mCaptureCamera[i]);
+            v->setRenderTarget(mCaptureTarget[i]);
+            v->setViewport({ 0, 0, kSize, kSize });
+            v->setPostProcessingEnabled(false);   // linear, before tone mapping: what the scene emits
+            v->setShadowingEnabled(false);
+            v->setAmbientOcclusionOptions({ .enabled = false });
+            mCaptureView[i] = v;
+        }
+    }
 
     float seed = 0.37f;
     auto rnd = [&]() { seed = std::fmod(seed * 9301.0f + 49297.0f, 233280.0f); return seed / 233280.0f; };
@@ -355,6 +474,7 @@ void Background::create(Gfx& gfx, Theme const& th, Bitmap const& sand, Bitmap co
         b.mi->setParameter("opacity", 1.0f);
         b.mi->setParameter("bend", 6.0f);
         b.mi->setParameter("thickness", b.radius * 2.0f * kDepthScale);
+        b.mi->setParameter("envMap", mEnvCube, TextureSampler(TextureSampler::MagFilter::LINEAR));
         b.entity = gfx.createRenderable(gfx.sphere, b.mi, { .priority = 5 }, mSeaGroup);
         mBubbles.push_back(b);
     }
@@ -382,6 +502,7 @@ void Background::create(Gfx& gfx, Theme const& th, Bitmap const& sand, Bitmap co
 }
 
 void Background::setTheme(Theme const& th) {
+    mCaptureDirty = true;   // new colours to reflect
     mDunesMi->setParameter("lowColor", th.duneLow);
     mDunesMi->setParameter("highColor", th.duneHigh);
     mDunesMi->setParameter("nearColor", th.groundNear);
@@ -416,6 +537,13 @@ void Background::setTheme(Theme const& th) {
         mi->setParameter("stops", ss.lineStops);
         mi->setParameter("spacing", ss.lineSpacing);
         mi->setParameter("eyeZ", kEyeBack);
+        if (!mRollTex) mRollTex = makeRollingSand(mGfx->engine());
+        filament::TextureSampler tile(filament::TextureSampler::MinFilter::LINEAR, filament::TextureSampler::MagFilter::LINEAR);
+        tile.setWrapModeS(filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+        tile.setWrapModeT(filament::TextureSampler::WrapMode::REPEAT);
+        mi->setParameter("rollMap", mRollTex, tile);
+        mi->setParameter("rolling", kRolling);
+        mi->setParameter("rollTile", kRollTile);
         mi->setParameter("light", ss.lineLight);
         // the sun as a point light far behind the dunes (world units, from the camera)
         mi->setParameter("sunPos", normalize(float3{ ss.sun.x, ss.sun.y, -1.0f }) * (600.0f * kDepthScale));
@@ -444,11 +572,14 @@ void Background::setTheme(Theme const& th) {
         if (int(i) >= th.bubbles) mGfx->setVisible(mBubbles[i].entity, false);
 }
 
-void Background::update(Gfx& gfx, float t, float dt, float2 pointer, Screen const& screen) {
+void Background::update(Gfx& gfx, float t, float dt, float2 pointer, Screen const& screen, float desktop) {
     mParallax.x = approach(mParallax.x, pointer.x, 2.5f, dt);
     mParallax.y = approach(mParallax.y, pointer.y, 2.5f, dt);
     // Keep the landscape at a fixed distance from the camera whatever the output size.
-    float3 rootPos{ -mParallax.x * 0.9f, -kEyeHeight + mParallax.y * 0.35f, screen.distance - kEyeBack };
+    // (each desktop over moves the camera this far to the side: landscape units)
+    constexpr float kDesktopShift = 3.5f;
+    float3 rootPos{ -mParallax.x * 0.9f - desktop * kDesktopShift, -kEyeHeight + mParallax.y * 0.35f,
+                    screen.distance - kEyeBack };
     // Scaling about the camera leaves the picture unchanged but pushes every piece of the
     // landscape far behind the UI layer, so nothing can ever intersect the dock or windows.
     float3 cam = screen.cameraPos();
@@ -491,12 +622,64 @@ void Background::update(Gfx& gfx, float t, float dt, float2 pointer, Screen cons
         mat4f sky = mat4f::translation(cam) * mat4f::scaling(float3(kSkyDistance));
         gfx.setTransform(mStars, sky);
         gfx.setTransform(mGlow, sky);
+        // the sand rolls towards the viewer
+        mTravel += double(mSunset.duneSpeed) * dt;
+        mSunsetMi->setParameter("scroll", float2{ float(std::fmod(mTravel, double(kRollTile.y))),
+                                                  float(std::fmod(mTravel, kLineRepeat)) });
         gfx.setTransform(mSun, sky * mat4f::translation(float3{ mSunset.sun.x, mSunset.sun.y, 0.0f }) *
                                    mat4f::scaling(float3{ mSunset.sunRadius, mSunset.sunRadius, 1.0f }));
     }
 }
 
+void Background::captureEnvironment(filament::Renderer& renderer, filament::Skybox* sky, filament::IndirectLight* ibl,
+                                    Entity sun, filament::View::FogOptions const& fog) {
+    using namespace filament;
+    mCaptureScene->setSkybox(sky);
+    mCaptureScene->setIndirectLight(ibl);
+    if (mCaptureSun != sun) {
+        if (mCaptureSun) mCaptureScene->remove(mCaptureSun);
+        mCaptureScene->addEntity(sun);
+        mCaptureSun = sun;
+    }
+    // from the middle of where the bubbles rise (root-local), in world space
+    mat4f root = mGfx->tm().getWorldTransform(mGfx->tm().getInstance(mRoot));
+    float4 c = root * float4{ 0.0f, (kSurfaceY + 2.0f) * 0.5f, -40.0f, 1.0f };
+    float3 eye = c.xyz / c.w;
+    // the cube's faces in the usual order (+x, -x, +y, -y, +z, -z), each seen the usual way up
+    static const float3 kDir[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    static const float3 kUp[6] = { { 0, -1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 }, { 0, -1, 0 }, { 0, -1, 0 } };
+    for (int i = 0; i < 6; ++i) {
+        mCaptureCamera[i]->lookAt(eye, eye + kDir[i], kUp[i]);
+        mCaptureView[i]->setFogOptions(fog);
+        renderer.render(mCaptureView[i]);
+    }
+    mCaptureDirty = false;
+}
+
+void Background::releaseEnvironment() {
+    if (!mCaptureScene) return;
+    mCaptureScene->setSkybox(nullptr);
+    mCaptureScene->setIndirectLight(nullptr);
+    if (mCaptureSun) mCaptureScene->remove(mCaptureSun);
+    mCaptureSun = {};
+    mCaptureDirty = true;
+}
+
 void Background::destroy(Gfx& gfx) {
+    {
+        auto& engine = gfx.engine();
+        for (int i = 0; i < 6; ++i) {
+            engine.destroy(mCaptureView[i]);
+            engine.destroy(mCaptureTarget[i]);
+            engine.destroyCameraComponent(mCaptureCameraEntity[i]);
+            utils::EntityManager::get().destroy(mCaptureCameraEntity[i]);
+        }
+        if (mCaptureScene) {
+            mCaptureScene->setSkybox(nullptr);
+            mCaptureScene->setIndirectLight(nullptr);
+            engine.destroy(mCaptureScene);
+        }
+    }
     gfx.destroyEntity(mRoot);
     for (Entity e : { mGlow, mSun, mStars })
         if (e) gfx.destroyEntity(e);
@@ -507,6 +690,9 @@ void Background::destroy(Gfx& gfx) {
     gfx.destroy(mStarMesh);
     if (mSandTex) gfx.engine().destroy(mSandTex);
     if (mGlowTex) gfx.engine().destroy(mGlowTex);
+    if (mEnvCube) gfx.engine().destroy(mEnvCube);
+    if (mCaptureDepth) gfx.engine().destroy(mCaptureDepth);
+    if (mRollTex) gfx.engine().destroy(mRollTex);
 }
 
 } // namespace fd

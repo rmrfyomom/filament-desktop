@@ -17,7 +17,8 @@ material {
         { type : float,  name : radiusPx },   // bottom corner radius in device pixels
         { type : float,  name : gain },       // 1 (kept for exposure compensation)
         { type : float,  name : opacity },
-        { type : float,  name : raw }         // 1: sRGB bytes in a plain RGBA texture
+        { type : float,  name : raw },        // 1: sRGB bytes in a plain RGBA texture
+        { type : float2, name : clipX }       // drawn only between these screen x (0..1), if apart
     ],
     requires : [ uv0 ]
 }
@@ -32,6 +33,11 @@ fragment {
 
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
+        {   // outside its clip range: not drawn
+            float2 clip = materialParams.clipX;
+            float fx = getNormalizedViewportCoord().x;
+            if (clip.y > clip.x && (fx < clip.x || fx > clip.y)) discard;
+        }
         float2 uv = getUV0();
         float4 c = texture(materialParams_image, uv);   // premultiplied, rgb decoded to linear
         float3 rgb = c.rgb / max(c.a, 1e-4);

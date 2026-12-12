@@ -104,6 +104,7 @@ struct Theme {
         float3 lineStops;              // horizontal tangent where each next colour is reached
         float lineSpacing = 0.03f;
         float4 lineLight;              // base, towards the sun, rim, rim power
+        float duneSpeed = 0.0f;        // the near sand rolls towards the viewer this fast (units/s)
     } sunset;
 
     static Theme light();
@@ -181,34 +182,35 @@ inline float3 sceneColorFor(float3 displaySrgb) {
 inline Theme Theme::light() {
     Theme t;
     t.kind = Kind::Light;
-    // Under water on a sunny day (Frutiger Aero): bright, sunlit water above fading to deeper
-    // blue towards the horizon, a sandy floor with dancing caustics, air bubbles rising.
+    // Under water on a sunny day (Frutiger Aero): bright, sunlit azure water above deepening
+    // into marine blue towards the horizon, a sandy floor with dancing caustics, air bubbles
+    // rising.
     t.underwater = true;
     t.viewPitch = 0.09f;              // looking up a little, towards the light
     t.sunSpot = normalize(float3{ 0.0f, 0.42f, -1.0f });   // just above the top edge, behind the surface
-    t.skyZenith = hex(0x8fdcec);      // the sunlit surface overhead ...
-    t.skyMid = hex(0x2296b6);         // ... clear teal-cyan water ...
-    t.skyHorizon = hex(0x0f6688);     // ... deepening into blue-teal murk ahead
+    t.skyZenith = hex(0x9be0ff);      // the sunlit surface overhead ...
+    t.skyMid = hex(0x1189d8);         // ... clear azure water ...
+    t.skyHorizon = hex(0x0852a4);     // ... deepening into marine blue ahead
     t.horizonBand = { 0.0f, 0.6f };
     t.groundBounce = hex(0xe2cf9f);
     t.sunColor = hex(0xfff4dc);
     t.sunIntensity = 1.15f;
     t.iblIntensity = 0.55f;
     t.sunDirection = normalize(float3{ 0.0f, -0.6f, 0.8f });   // overhead, slightly ahead: rays fan down into view
-    t.fogColor = hex(0x16789a);
+    t.fogColor = hex(0x0a62b2);
     t.fogOpacity = 0.75f;
     t.fogDensity = 1.5f;
     t.fogOnSky = false;
     t.softboxIntensity = 20.0f;
-    t.hazeColor = hex(0xc8f6ff);      // (also the colour of the light rays)
+    t.hazeColor = hex(0xcdeaff);      // (also the colour of the light rays)
     t.hazeStrength = 0.08f;
 
     t.duneLow = hex(0xb3a88f);        // pale sand, cooled a little by the water
     t.duneHigh = hex(0xcfc6ae);
     t.caustics = 1.2f;
     t.sandAmount = 1.0f;
-    t.sandFar = hex(0x2f9fb4);
-    t.causticColor = hex(0xe6fbff);
+    t.sandFar = hex(0x2a8ccb);
+    t.causticColor = hex(0xe8f5ff);
     t.bubbleTint = float3(1.0f);
     t.bubbles = 26;
     t.groundNear = hex(0xbdb39a);
@@ -297,6 +299,7 @@ inline Theme Theme::dark() {
     s.lineStops = { 160.0f / kRefPx, 400.0f / kRefPx, 700.0f / kRefPx };
     s.lineSpacing = 0.0135f;
     s.lineLight = { 0.12f, 0.3f, 0.8f, 4.0f };
+    s.duneSpeed = 2.5f;
 
     t.duneLow = hex(0x000000);
     t.duneHigh = hex(0x000000);

@@ -13,7 +13,8 @@ material {
         { type : float3, name : bodyColor },
         { type : float3, name : titleColor },
         { type : float3, name : edgeColor },
-        { type : float,  name : focus }           // 0..1
+        { type : float,  name : focus },          // 0..1
+        { type : float2, name : clipX }           // drawn only between these screen x (0..1), if apart
     ],
     requires : [ uv0 ]
 }
@@ -27,6 +28,11 @@ fragment {
 
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
+        {   // outside its clip range: not drawn
+            float2 clip = materialParams.clipX;
+            float fx = getNormalizedViewportCoord().x;
+            if (clip.y > clip.x && (fx < clip.x || fx > clip.y)) discard;
+        }
         float2 uv = getUV0();
         float3 col = materialParams.edgeColor;
         float rough = 0.55;

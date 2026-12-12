@@ -8,7 +8,8 @@ material {
     parameters : [
         { type : sampler2d, name : image },
         { type : float4, name : color },     // premultiplied multiplier
-        { type : float,  name : exposureComp } // lets icons pop above tonemapping
+        { type : float,  name : exposureComp }, // lets icons pop above tonemapping
+        { type : float2, name : clipX }         // drawn only between these screen x (0..1), if apart
     ],
     requires : [ uv0 ]
 }
@@ -16,6 +17,11 @@ material {
 fragment {
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
+        {   // outside its clip range: not drawn
+            float2 clip = materialParams.clipX;
+            float fx = getNormalizedViewportCoord().x;
+            if (clip.y > clip.x && (fx < clip.x || fx > clip.y)) discard;
+        }
         // Bitmaps are uploaded top row first and our quads have uv (0,0) bottom-left;
         // with Filament's texture origin this displays upright without any flip.
         float2 uv = getUV0();

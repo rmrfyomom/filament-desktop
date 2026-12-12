@@ -8,6 +8,7 @@
 #include "scene/Dock.h"
 #include "scene/Environment.h"
 #include "scene/Gfx.h"
+#include "scene/MenuPanel.h"
 #include "scene/Screen.h"
 #include "scene/Theme.h"
 #include "scene/TopBar.h"
@@ -71,6 +72,14 @@ private:
     bool contentPoint(WindowId id, float x, float y, float& sx, float& sy) const;
     void activateApp(int dockIndex);
     void updateCursor(WindowLayer::Hit const& h);
+    // menus: the menu bar's drop-downs (owner = its Menu index) and the settings (kSettingsMenu)
+    static constexpr int kSettingsMenu = 100;
+    std::vector<MenuItem> menuItems(int owner) const;
+    void openMenu(int owner);
+    void runMenuItem(MenuItem const& item, int part);
+    void sendKeys(WindowId id, std::vector<uint32_t> const& codes);   // press in order, release in reverse
+    void applyRenderSettings();
+    void carryToWorkspace(WindowId id, int ws);   // moves the window there and follows it
     void buildAutoplay();
     void runAutoplay();
     void captureIfRequested();
@@ -111,8 +120,15 @@ private:
     Dock mDock;
     TopBar mTopBar;
     WindowLayer mWindows;
+    MenuPanel mMenu;
+    struct Settings {
+        bool msaa = false, fxaa = false, fps = false;
+    } mSettings;
+    int mFpsFrames = 0;
+    double mFpsTime = 0;
+    int mFpsShown = 0;
 
-    // UI scale (⌘+ / ⌘- / ⌘0): the desktop is laid out in points / scale
+    // UI scale (the settings menu): the desktop is laid out in points / scale
     Spring mUiScale{ 1.0f, 180.0f, 26.0f };
     int mPixelW = 0, mPixelH = 0;
 
@@ -123,6 +139,9 @@ private:
     float mGrabX = 0, mGrabY = 0;
     float mGrabStartX = 0, mGrabStartY = 0;   // autoplay drag origin
     Rect mResizeStart;
+    Rect mMoveStart;            // where a moved window was when the drag began
+    float mEdgeTime = 0;        // how long a dragged window has pushed against a screen edge
+    bool mEdgeArmed = true;     // (after carrying it over, the pointer must leave the edge first)
     int mResizeEdges = 0;
     int mCursorIndex = -1;
     // clients: the surface under the pointer, the one holding an implicit grab (a button
