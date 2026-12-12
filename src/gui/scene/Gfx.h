@@ -27,7 +27,7 @@ using filament::math::float4;
 using filament::math::mat4f;
 using utils::Entity;
 
-enum class Mat { GlassCube, Sprite, Frosted, Window, LitColor, SoftShadow, Terrain, Icon, Wire, Bubble, WaterSurface, Content, DepthOnly, Count };
+enum class Mat { GlassCube, Sprite, Frosted, Window, LitColor, SoftShadow, Terrain, Icon, Dunes, Bubble, WaterSurface, Content, DepthOnly, SkySprite, Count };
 
 struct MeshData {
     std::vector<float3> positions;

@@ -1,0 +1,80 @@
+// The sunset sky (dark theme), drawn as quads in front of the sky texture so it stays crisp
+// and exact at any resolution: the glow around the sun (kind 2: an image over a quad 1 tangent
+// unit across each way from the centre of the view), the striped sun (kind 1), and the stars
+// (kind 0). Painted: colours are the ones seen on screen.
+//
+// uv0 runs -1..1 across each quad. A star mesh packs many quads; each one's uv also carries
+// 4 * (brightness 0..15) in x and 4 * (0 = dot, 1 = four-pointed sparkle) in y.
+material {
+    name : SkySprite,
+    shadingModel : unlit,
+    blending : transparent,
+    depthWrite : false,
+    doubleSided : true,
+    flipUV : false,
+    parameters : [
+        { type : float,  name : kind },
+        { type : float3, name : sunTop },
+        { type : float3, name : sunBottom },
+        { type : float3, name : stripeColor },
+        { type : float3, name : stripes },      // first band (radii above the centre), period, -
+        { type : float2, name : stripeWidth },  // width of the first band, growth per radius down
+        { type : float3, name : star },
+        { type : float3, name : sparkle },
+        { type : sampler2d, name : glowImage }, // the glow (scene colours) ...
+        { type : float4, name : glowMap }       // ... its uv from view tangents: scale xy, offset zw
+    ],
+    requires : [ uv0 ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        highp float2 uv = getUV0();
+        float3 col;
+        float a;
+        if (materialParams.kind > 1.5) {
+            // the glow (uv here is the view tangent)
+            highp float2 st = uv * materialParams.glowMap.xy + materialParams.glowMap.zw;
+            col = textureLod(materialParams_glowImage, st, 0.0).rgb;
+            a = 1.0;
+        } else if (materialParams.kind > 0.5) {
+            // the sun: radius 1, bands across it from near the top down, ever wider
+            float r = length(uv);
+            float aa = fwidth(r);
+            a = 1.0 - smoothstep(1.0 - aa, 1.0, r);
+            float py = uv.y;
+            col = mix(materialParams.sunBottom, materialParams.sunTop, smoothstep(-0.1, 0.8, py));
+            float top = materialParams.stripes.x, period = materialParams.stripes.y;
+            float f = (top - py) / period;
+            if (f > -0.5) {
+                float w = materialParams.stripeWidth.x + max(top - py, 0.0) * materialParams.stripeWidth.y;
+                float dk = abs(f - floor(f + 0.5)) * period;   // to the nearest band's centre
+                float ay = fwidth(py);
+                float band = 1.0 - smoothstep(w * 0.5 - ay * 0.5, w * 0.5 + ay * 0.5, dk);
+                // a band thinner than a pixel shows as a fainter one
+                band *= min(w / max(ay, 1e-5), 1.0);
+                col = mix(col, materialParams.stripeColor, band);
+            }
+        } else {
+            float2 cell = floor(uv / 4.0 + 0.5);
+            float2 l = uv - cell * 4.0;
+            float bright = cell.x / 15.0;
+            if (cell.y > 0.5) {
+                // four-pointed sparkle: an astroid (concave diamond) with a soft solid core
+                float2 al = abs(l);
+                float q = sqrt(al.x) + sqrt(al.y);
+                float arms = 1.0 - smoothstep(0.55, 1.05, q);
+                float core = 1.0 - smoothstep(0.3, 0.43, al.x + al.y);
+                a = max(arms, core);
+                col = materialParams.sparkle;
+            } else {
+                // a small soft dot: the quad spans 3.5 standard deviations
+                a = exp(-0.5 * dot(l, l) * 12.25);
+                col = materialParams.star;
+            }
+            a *= bright;
+        }
+        material.baseColor = float4(col * a, a);
+    }
+}

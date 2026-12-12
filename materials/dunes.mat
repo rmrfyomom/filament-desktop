@@ -1,0 +1,78 @@
+// Sunset dunes (dark theme): black sand drawn only by its contour lines, rows across the view
+// spaced in proportion to their distance (so they keep about the same spacing on screen):
+// every dune shows as a stack of wavy lines. The lines glow
+// gold in front of the sun, turning coral, pink and magenta out to the sides. They glow
+// faintly everywhere, more on slopes turned to the low sun ahead and along the crests (rim),
+// golden on the far sand just below the sun; right in front of the sun they are dimmer
+// (against the glare), and the foreground sinks into black. Painted: colours are the ones
+// seen on screen.
+material {
+    name : Dunes,
+    shadingModel : unlit,
+    parameters : [
+        { type : float3, name : gold },          // line colour in front of the sun ...
+        { type : float3, name : coral },
+        { type : float3, name : pink },
+        { type : float3, name : magenta },       // ... and out to the sides
+        { type : float3, name : stops },         // horizontal tangent where each is reached
+        { type : float,  name : spacing },       // between lines, as a fraction of their distance
+        { type : float,  name : eyeZ },          // the viewer's z (object space)
+        { type : float4, name : light },         // base, towards the sun, rim, rim power
+        { type : float2, name : glare },         // in front of the sun: brightness, half width (tangent)
+        { type : float3, name : sunPos },        // the sun, relative to the camera (world units)
+        { type : float4, name : haze },          // gold haze below the sun: centre (view tangent), size
+        { type : float4, name : fade }           // black .. full: camera distance (xy), view tangent y (zw)
+    ],
+    variables : [ objPos, sandNormal ],
+    requires : [ position, tangents ]
+}
+
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        material.objPos = float4(getPosition().xyz, 0.0);
+        material.sandNormal = float4(material.worldNormal, 0.0);
+    }
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        highp float3 v = getWorldPosition() - getWorldCameraPosition();
+        float dist = length(v);
+
+        // colour: by how far to the side of the sun (straight ahead) this is
+        float tx = abs(v.x / max(-v.z, 1e-3));
+        float3 c = mix(materialParams.gold, materialParams.coral, smoothstep(0.0, materialParams.stops.x, tx));
+        c = mix(c, materialParams.pink, smoothstep(materialParams.stops.x, materialParams.stops.y, tx));
+        c = mix(c, materialParams.magenta, smoothstep(materialParams.stops.y, materialParams.stops.z, tx));
+
+        // light: a base glow, slopes turned to the sun (a point far away, so each dune is lit
+        // on its sun side), a rim where the surface turns away from the viewer (the crests),
+        // and a golden haze on the far sand just below the sun
+        float3 n = normalize(variable_sandNormal.xyz);
+        float3 toSun = normalize(materialParams.sunPos - v);
+        float diffuse = clamp((dot(n, toSun) + 0.5) / 1.5, 0.0, 1.0);   // wrapped: soft terminator
+        float rim = pow(1.0 - clamp(dot(n, -v / dist), 0.0, 1.0), materialParams.light.w);
+        float2 t = float2(v.x, v.y) / max(-v.z, 1e-3) - materialParams.haze.xy;
+        float towards = exp(-dot(t / materialParams.haze.zw, t / materialParams.haze.zw));
+
+        // contour lines about a pixel and a half wide; where they crowd closer than a few
+        // pixels they merge into their average (a glowing haze far away)
+        // (measured in pixels of a 959 pixel high picture, whatever the output's resolution)
+        highp float g = log(max(materialParams.eyeZ - variable_objPos.z, 1.0)) / materialParams.spacing;
+        float fw = max(fwidth(g) * getResolution().y / 959.0, 1e-4);   // lines per pixel
+        float d = abs(fract(g) - 0.5);
+        d = (0.5 - d) / fw;                      // pixels from the nearest line
+        float line = 1.0 - smoothstep(0.3, 0.9, d);
+        line = mix(line, min(fw * 1.1, 0.85), smoothstep(0.3, 0.7, fw));
+
+        float lum = materialParams.light.x + materialParams.light.y * diffuse + materialParams.light.z * rim;
+        lum *= mix(materialParams.glare.x, 1.0, smoothstep(0.0, materialParams.glare.y, tx));
+        lum += towards;
+        // the foreground sinks into black: close by, and low on the screen
+        lum *= smoothstep(materialParams.fade.x, materialParams.fade.y, dist);
+        lum *= smoothstep(materialParams.fade.z, materialParams.fade.w, v.y / max(-v.z, 1e-3));
+
+        material.baseColor = float4(c * (lum * line), 1.0);
+    }
+}

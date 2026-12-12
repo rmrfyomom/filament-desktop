@@ -43,9 +43,25 @@ float3 pitchUp(float3 d, float a) {
     return { d.x, d.y * c - d.z * s, d.y * s + d.z * c };
 }
 
+// The sunset sky (dark theme): black, glowing hot pink around the sun. On screen the glow is
+// painted in front of the sky (see Background); this is what reflections see.
+constexpr float kBackdropGain = 2.0f;
+
+float3 sunsetSky(float3 d, Theme const& th) {
+    Theme::Sunset const& s = th.sunset;
+    float3 v = pitchUp(d, -th.viewPitch);   // back into view space
+    if (v.z > -0.05f) return float3(0.0f);
+    float2 off = float2{ v.x, v.y } / -v.z - s.sun;
+    float e = std::sqrt(off.x * off.x / (s.glowAspect * s.glowAspect) + off.y * off.y);
+    float3 display = s.glowAt(e);
+    return sceneColorFor(display) / (kBackdropGain * th.iblIntensity * kExposure);
+}
+
 float3 skyRadiance(float3 d, Theme const& th, bool studio) {
     float3 col;
-    if (d.y >= 0.0f) {
+    if (th.sunset.enabled) {
+        col = sunsetSky(d, th);
+    } else if (d.y >= 0.0f) {
         float t = std::pow(d.y, 0.6f);
         float a = smoothstep(th.horizonBand.x, th.horizonBand.y, t), b = smoothstep(0.3f, 0.9f, t);
         col = th.skyHorizon * (1.0f - a) + th.skyMid * a;
@@ -76,39 +92,6 @@ float3 skyRadiance(float3 d, Theme const& th, bool studio) {
         col += th.hazeColor * rays * within * 0.3f * smoothstep(0.0f, 0.25f, d.y);
     }
 
-    if (th.retroSun) {
-        // Retrowave sun: a disc just above the horizon, orange at the top fading to hot pink,
-        // with horizontal cuts across its lower half that get wider towards the bottom.
-        float3 sd = normalize(float3{ 0.0f, th.sunElevation, -1.0f });
-        float3 right = normalize(cross(float3{ 0, 1, 0 }, sd));
-        float3 upv = cross(sd, right);
-        float c = dot(d, sd);
-        if (c > 0.0f) {
-            const float R = th.sunRadius;
-            float px = dot(d, right) / c / R, py = dot(d, upv) / c / R;
-            float r = std::sqrt(px * px + py * py);
-            // edges softened over ~2 texels of the sky texture so they stay smooth when magnified
-            const float aa = 0.004f / R;
-            float inside = 1.0f - smoothstep(1.0f - aa, 1.0f, r);
-            if (py < 0.2f) {
-                float f = (0.2f - py) * 6.0f;
-                float gap = 0.1f + 0.45f * (0.2f - py) / 1.2f;
-                float fr = f - std::floor(f);
-                inside *= smoothstep(gap - aa * 3.0f, gap + aa * 3.0f, fr) * (1.0f - smoothstep(1.0f - aa * 3.0f, 1.0f, fr));
-            }
-            float k = smoothstep(-1.0f, 0.9f, py);
-            float3 sc = th.sunBottom * (1.0f - k) + th.sunTop * k;
-            // soft halo
-            // soft halo, continuous under the disc's edge so there's no dark seam
-            float halo = std::exp(-std::max(r - 1.0f, 0.0f) * 1.2f);
-            col += th.sunBottom * halo * 0.35f * (1.0f - inside);
-            // in the reflection map the sun is toned down: mirrored in a glass cube at full
-            // strength it would flood the icon behind it
-            float glowK = studio ? 0.3f : 1.0f;
-            col = col * (1.0f - inside) + sc * th.sunGlow * glowK * inside;
-        }
-    }
-
     if (studio) {
         float S = th.softboxIntensity;
         Softbox boxes[] = {
@@ -123,28 +106,6 @@ float3 skyRadiance(float3 d, Theme const& th, bool studio) {
     return col;
 }
 
-// Star field: at most one star per 3x3 texel cell, a small gaussian dot so it survives the
-// downsampling into the cubemap. Fewer per row towards the poles (equirect stretching) and
-// fading out into the horizon glow.
-float3 starAt(int x, int y, float3 d, Theme const& th) {
-    auto hash = [](uint32_t a, uint32_t b) {
-        uint32_t h = a * 374761393u + b * 668265263u;
-        h = (h ^ (h >> 13)) * 1274126177u;
-        return float((h ^ (h >> 16)) & 0xffffff) / float(0xffffff);
-    };
-    int cx = x / 3, cy = y / 3;
-    float p = hash(uint32_t(cx), uint32_t(cy));
-    float sinTheta = std::sqrt(std::max(0.0f, 1.0f - d.y * d.y));
-    if (p > 0.035f * sinTheta) return float3(0.0f);
-    float b = hash(uint32_t(cx) + 17u, uint32_t(cy) + 31u);
-    float ox = hash(uint32_t(cx) + 5u, uint32_t(cy)) * 2.0f, oy = hash(uint32_t(cx), uint32_t(cy) + 9u) * 2.0f;
-    float dx = float(x - cx * 3) + 0.5f - (0.5f + ox), dy = float(y - cy * 3) + 0.5f - (0.5f + oy);
-    float g = std::exp(-(dx * dx + dy * dy) * 2.0f);
-    float bright = (0.25f + 1.3f * b * b * b * b) * th.stars * smoothstep(0.03f, 0.3f, d.y);
-    float3 tint = b > 0.85f ? float3{ 1.0f, 0.8f, 0.95f } : float3{ 0.85f, 0.9f, 1.0f };
-    return tint * (g * bright);
-}
-
 Texture* makeEquirect(Engine& engine, Theme const& th, bool studio, int w, float gain = 1.0f) {
     int h = w / 2;
     size_t n = size_t(w) * h;
@@ -156,7 +117,6 @@ Texture* makeEquirect(Engine& engine, Theme const& th, bool studio, int w, float
             float3 d{ std::sin(theta) * std::sin(phi), std::cos(theta), -std::sin(theta) * std::cos(phi) };
             d = pitchUp(d, th.viewPitch);   // the camera looks up: show the sky that's above
             float3 c = skyRadiance(d, th, studio) * gain;
-            if (!studio && th.stars > 0.0f && w >= 1024 && d.y > 0.01f) c += starAt(x, y, d, th) * gain;
             // Never exactly black: on GPUs that run mediump at 16 bits (ANGLE on Metal, many
             // mobile GPUs) the reflection prefilter turns zero texels into NaN, which then
             // spreads over everything reflective as solid white. Far below anything visible.
@@ -188,7 +148,7 @@ void Environment::create(Gfx& gfx, Theme const& th) {
     Texture* studioEq = makeEquirect(engine, th, true, 1024);
     // The skybox is drawn at the IndirectLight's intensity (Filament ignores Skybox::intensity
     // once an IBL is set), so the backdrop gets its own, brighter copy of the sky.
-    Texture* skyEq = makeEquirect(engine, th, false, 3072, 2.0f);
+    Texture* skyEq = makeEquirect(engine, th, false, 3072, kBackdropGain);
     Texture* irrEq = makeEquirect(engine, th, false, 256);
     {
         IBLPrefilterContext ctx(engine);

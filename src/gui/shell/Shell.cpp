@@ -27,8 +27,8 @@ using namespace filament;
 
 namespace fd {
 
-// PBR Neutral keeps UI colours faithful; the scene's light levels are tuned for exposure ~1.
-constexpr float kExposure = 1.15f;
+// PBR Neutral keeps UI colours faithful; the scene's light levels are tuned for exposure ~1
+// (kExposure, Theme.h).
 
 bool Shell::init(Host& host, ShellOptions const& options) {
     mHost = &host;
@@ -115,7 +115,8 @@ bool Shell::init(Host& host, ShellOptions const& options) {
     mEnv.create(*mGfx, mTheme);
     mScene->setIndirectLight(mEnv.indirectLight());
     mScene->setSkybox(mEnv.skybox());
-    mBackground.create(*mGfx, mTheme, mRaster->image(resources + "/textures/sand.jpg", 1024));
+    mBackground.create(*mGfx, mTheme, mRaster->image(resources + "/textures/sand.jpg", 1024),
+                       mRaster->image(resources + "/textures/sunset_sky.png", 1024));
     mDock.create(*mGfx, mTheme, mApps, mScreen);
     mTopBar.create(*mGfx, mTheme, mScreen);
     mWindows.create(*mGfx, mTheme, mBackend.get());
@@ -135,7 +136,7 @@ bool Shell::init(Host& host, ShellOptions const& options) {
 
 void Shell::applyFog() {
     View::FogOptions fog;
-    fog.enabled = true;
+    fog.enabled = mTheme.fogOpacity > 0.0f;
     fog.distance = 45.0f * kDepthScale;
     fog.density = 0.008f / kDepthScale * mTheme.fogDensity;
     fog.height = -6.0f * kDepthScale;
