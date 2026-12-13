@@ -1,6 +1,8 @@
 #include "Session.h"
 
 #include "GpuPlatform.h"
+#include "GpuSync.h"
+#include <sys/eventfd.h>
 #include "LinuxRasterizer.h"
 #include "WaylandClients.h"
 #include "Wlr.h"
@@ -79,6 +81,9 @@ struct Session::Keyboard {
 Session::Session() = default;
 
 Session::~Session() {
+    if (mCompletionSource) wl_event_source_remove(mCompletionSource);
+    if (mCompletion >= 0) close(mCompletion);
+    mPresented.disconnect();
     mKeyboards.clear();
     for (Listener* l : { &mNewOutput, &mNewInput, &mOutputFrame, &mOutputRequestState, &mOutputDestroy, &mCursorMotion,
                          &mCursorMotionAbs, &mCursorButton, &mCursorAxis, &mCursorFrame, &mRequestCursor })
@@ -97,6 +102,8 @@ bool Session::start() {
     wlr_log_init(getenv("FD_DEBUG") ? WLR_DEBUG : WLR_INFO, nullptr);
     char const* q = getenv("FD_QUALITY");
     mLowQuality = q && std::strcmp(q, "low") == 0;
+    mSupersample = q && std::strcmp(q, "high") == 0;
+    mAdaptive = !q || !*q || std::strcmp(q, "auto") == 0;
     if (char const* s = getenv("FD_SCALE")) mScale = std::max(0.5f, float(std::atof(s)));
     // With a GPU, wlroots renders with OpenGL ES (window contents, cursors) and Filament draws
     // into its buffers. Without one (software GL in a VM), the CPU path: pixman, shared memory.
@@ -120,7 +127,7 @@ bool Session::start() {
     std::string gl = glRendererOf(mRenderer);
     // Mesa's software rasterizer behind a render node (a VM without 3D): the light profile
     bool cpuGl = gl.find("llvmpipe") != std::string::npos || gl.find("softpipe") != std::string::npos;
-    if (cpuGl && !q) mLowQuality = true;
+    if (cpuGl && (!q || !*q)) mLowQuality = true;
     // A virtual GPU (virgl) may offer only OpenGL ES (on a Mac host, it is Metal underneath):
     // apps that need desktop OpenGL (Ghostty) get Mesa's software GL instead
     if (gl.find("virgl") != std::string::npos) setenv("FD_APP_SOFTWARE_GL", "1", 0);
@@ -129,6 +136,15 @@ bool Session::start() {
         mGpu = std::make_unique<GpuPlatform>(node ? node : "");
         std::printf("filament-desktop: rendering on the GPU (%s, %s)\n", node ? node : "default device", gl.c_str());
         free(node);
+        mCompletion = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (mCompletion >= 0) {
+            mCompletionSource = wl_event_loop_add_fd(loop, mCompletion, WL_EVENT_READABLE,
+                [](int, uint32_t, void* data) {
+                    static_cast<Session*>(data)->onGpuSubmitted();
+                    return 0;
+                }, this);
+            if (mCompletionSource) mGpu->setCompletionFd(mCompletion);
+        }
     } else {
         std::printf("filament-desktop: rendering on the CPU (no dmabuf-capable GPU renderer)\n");
     }
@@ -195,6 +211,22 @@ void Session::onNewOutput(wlr_output* output) {
     wlr_output_state_finish(&st);
     mOutput = output;
 
+    mPresented.connect(&output->events.present, [this](void* data) {
+        if (!static_cast<wlr_output_event_present*>(data)->presented) return;
+        if (getenv("FD_PERF")) ++mPerfPresented;
+        double now = nowSeconds();
+        if (!mPresentStart) {
+            mPresentStart = now;
+            return;
+        }
+        ++mPresentedCount;
+        if (now - mPresentStart >= 0.5) {
+            mPresentedFps = int(mPresentedCount / (now - mPresentStart) + 0.5);
+            mPresentedCount = 0;
+            mPresentStart = now;
+        }
+    });
+    if (getenv("FD_PERF")) std::printf("output: %dx%d %.2f Hz\n", output->width, output->height, output->refresh / 1000.0);
     mOutputFrame.connect(&output->events.frame, [this](void*) { onFrame(); });
     mOutputRequestState.connect(&output->events.request_state, [this](void* d) {
         auto* ev = static_cast<wlr_output_event_request_state*>(d);
@@ -202,6 +234,7 @@ void Session::onNewOutput(wlr_output* output) {
         if (mShellReady) mShell->outputChanged();
     });
     mOutputDestroy.connect(&output->events.destroy, [this](void*) {
+        mPresented.disconnect();
         mOutput = nullptr;
         wl_display_terminate(mDisplay);
     });
@@ -338,7 +371,7 @@ std::unique_ptr<ClientBackend> Session::createBackend(WindowManager& wm, Gfx& gf
 }
 
 void Session::onFrame() {
-    if (!mShellReady || !mOutput) return;
+    if (!mShellReady || !mOutput || mPending) return;
     double now = nowSeconds();
     float dt = mLastFrame > 0 ? float(std::clamp(now - mLastFrame, 0.0, 1.0 / 15.0)) : 1.0f / 60.0f;
     mLastFrame = now;
@@ -352,21 +385,9 @@ void Session::onFrame() {
             mEngine->pumpMessageQueues();
         }
         present();
+        recordFrame();
     }
     if (mClients) mClients->framePresented();
-    if (getenv("FD_PERF")) {
-        // wall-clock frame rate and the time spent making a frame (FD_PERF=1)
-        ++mPerfFrames;
-        mPerfBusy += nowSeconds() - now;
-        if (now - mPerfStart >= 5.0) {
-            if (mPerfStart > 0)
-                std::printf("session: %.1f fps, %.1f ms per frame to render and present (%s)\n",
-                            mPerfFrames / (now - mPerfStart), mPerfBusy * 1000.0 / mPerfFrames, mGpu ? "GPU" : "CPU");
-            mPerfStart = now;
-            mPerfFrames = 0;
-            mPerfBusy = 0;
-        }
-    }
     if (mShell->quitRequested()) wl_display_terminate(mDisplay);
 }
 
@@ -417,33 +438,96 @@ void* Session::outputImage(wlr_buffer* buffer) {
     return image;
 }
 
+void Session::recordFrame() {
+    double now = nowSeconds();
+    double busy = now - mLastFrame;
+    if (mGpu && mAdaptive && !mLowQuality && mOutput && !mShell->directMode()) {
+        // Include CPU preparation, the GPU and the final copy, excluding vsync idle.
+        double budget = mOutput->refresh > 0 ? 1000.0 / mOutput->refresh : 1.0 / 60;
+        // Tolerate occasional outliers. Require more headroom and a longer
+        // stable period before restoring effects to avoid oscillation.
+        mOver = std::clamp(mOver + (busy > budget * 0.92 ? 1 : -2), 0, 12);
+        mUnder = std::clamp(mUnder + (busy < budget * 0.55 ? 1 : -4), 0, 120);
+        if ((mOver == 12 && mLevel < 3) || (mUnder == 120 && mLevel > 0)) {
+            mLevel += mOver == 12 ? 1 : -1;
+            mOver = mUnder = 0;
+            mShell->setQualityLevel(mLevel);
+        }
+    }
+    if (!getenv("FD_PERF")) return;
+    if (!mPerfStart) mPerfStart = mLastFrame;
+    ++mPerfFrames;
+    mPerfBusy += busy;
+    if (now - mPerfStart >= 5.0) {
+        std::printf("session: %.1f presented fps, %.2f ms/frame to submit (%s)\n",
+                    mPerfPresented / (now - mPerfStart), mPerfBusy * 1000.0 / mPerfFrames, mGpu ? "GPU" : "CPU");
+        mPerfStart = now;
+        mPerfFrames = mPerfPresented = 0;
+        mPerfBusy = 0;
+    }
+}
+
 void Session::renderGpuFrame(float dt) {
     wlr_output_state st;
     wlr_output_state_init(&st);
-    wlr_buffer* buffer = nullptr;
     if (wlr_output_configure_primary_swapchain(mOutput, &st, &mOutput->swapchain))
-        buffer = wlr_swapchain_acquire(mOutput->swapchain);
-    void* image = buffer ? outputImage(buffer) : nullptr;
-    mGpu->setTarget(image ? static_cast<EGLImageKHR>(image) : EGL_NO_IMAGE_KHR, mOutput->width, mOutput->height);
-
-    mShell->frame(dt);   // Filament renders, and copies the frame into the buffer (GpuPlatform::commit)
-    if (mEngine) {
-        mEngine->flushAndWait();   // the frame is on the GPU and done
-        mEngine->pumpMessageQueues();
+        mPending = wlr_swapchain_acquire(mOutput->swapchain);
+    wlr_output_state_finish(&st);
+    void* image = mPending ? outputImage(mPending) : nullptr;
+    if (!image) {
+        if (mPending) wlr_buffer_unlock(mPending);
+        mPending = nullptr;
+        wlr_output_schedule_frame(mOutput);
+        return;
     }
-    if (buffer && mGpu->targetWritten()) {
-        // the cursor, if the output has no cursor plane for it
-        if (wlr_render_pass* pass = wlr_renderer_begin_buffer_pass(mRenderer, buffer, nullptr)) {
+    mGpu->setTarget(static_cast<EGLImageKHR>(image), mOutput->width, mOutput->height);
+    bool rendered = mShell->frame(dt);
+    if (rendered && mCompletionSource) {
+        mEngine->flush();
+        return; // commit() wakes the Wayland loop, keeping input responsive
+    }
+    if (rendered) mEngine->flushAndWait();
+    finishGpuFrame();
+}
+
+void Session::onGpuSubmitted() {
+    eventfd_t count;
+    if (eventfd_read(mCompletion, &count) != 0) return;
+    mFence = mGpu->takeFence();
+    if (mFence >= 0) {
+        mFenceSource = wl_event_loop_add_fd(wl_display_get_event_loop(mDisplay), mFence, WL_EVENT_READABLE,
+            [](int, uint32_t, void* data) {
+                static_cast<Session*>(data)->finishGpuFrame();
+                return 0;
+            }, this);
+        if (mFenceSource) return;
+    }
+    finishGpuFrame();
+}
+
+void Session::finishGpuFrame() {
+    if (mFenceSource) wl_event_source_remove(mFenceSource);
+    mFenceSource = nullptr;
+    if (mFence >= 0) waitGpuFence(mFence);
+    mFence = -1;
+    mEngine->pumpMessageQueues();
+    bool committed = false;
+    if (mShellReady && mOutput && mGpu->targetWritten() && mImagesOf == mOutput->swapchain &&
+        mPending->width == mOutput->width && mPending->height == mOutput->height) {
+        if (wlr_render_pass* pass = wlr_renderer_begin_buffer_pass(mRenderer, mPending, nullptr)) {
             wlr_output_add_software_cursors_to_render_pass(mOutput, pass, nullptr);
             wlr_render_pass_submit(pass);
         }
-        wlr_output_state_set_buffer(&st, buffer);
-        wlr_output_commit_state(mOutput, &st);
-    } else {
-        wlr_output_schedule_frame(mOutput);   // nothing drawn this time: try again
+        wlr_output_state st;
+        wlr_output_state_init(&st);
+        wlr_output_state_set_buffer(&st, mPending);
+        committed = wlr_output_commit_state(mOutput, &st);
+        wlr_output_state_finish(&st);
     }
-    if (buffer) wlr_buffer_unlock(buffer);
-    wlr_output_state_finish(&st);
+    wlr_buffer_unlock(mPending);
+    mPending = nullptr;
+    if (committed) recordFrame();
+    else if (mShellReady && mOutput) wlr_output_schedule_frame(mOutput);
 }
 
 void Session::run(Shell& shell) {
@@ -452,6 +536,11 @@ void Session::run(Shell& shell) {
     if (mOutput) wlr_output_schedule_frame(mOutput);
     wl_display_run(mDisplay);
     mShellReady = false;
+    if (mPending) {
+        mEngine->flushAndWait();
+        if (mFence < 0) mFence = mGpu->takeFence();
+        finishGpuFrame();
+    }
 }
 
 } // namespace fd

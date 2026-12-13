@@ -17,12 +17,12 @@ material {
         { type : float3, name : pink },
         { type : float3, name : magenta },       // ... and out to the sides
         { type : float3, name : stops },         // horizontal tangent where each is reached
-        { type : float,  name : spacing },       // between lines, as a fraction of their distance
-        { type : float,  name : eyeZ },          // the viewer's z (object space)
+        { type : float,  name : spacing, precision : high },       // between lines, as a fraction of their distance
+        { type : float,  name : eyeZ, precision : high },          // the viewer's z (object space)
         { type : float4, name : rolling },       // how much sand rolls, by distance: none .. full .. full .. none
         { type : sampler2d, name : rollMap },    // the rolling sand: one tile of heights, wrapping along z ...
-        { type : float2, name : rollTile },      // ... this wide (about x = 0) and long
-        { type : float2, name : scroll },        // how far it has rolled, for the dunes and the lines
+        { type : float2, name : rollTile, precision : high },      // ... this wide (about x = 0) and long
+        { type : float2, name : scroll, precision : high },        // how far it has rolled, for the dunes and the lines
         { type : float4, name : light },         // base, towards the sun, rim, rim power
         { type : float2, name : glare },         // in front of the sun: brightness, half width (tangent)
         { type : float3, name : sunPos },        // the sun, relative to the camera (world units)
@@ -73,8 +73,8 @@ vertex {
 
 fragment {
     // how much of a pixel `fw` lines wide is covered by the line nearest to g (lines at whole g)
-    float contourLine(highp float g, float fw) {
-        float d = (0.5 - abs(fract(g) - 0.5)) / fw;   // pixels from the line
+    highp float contourLine(highp float g, highp float fw) {
+        highp float d = (0.5 - abs(fract(g) - 0.5)) / fw;   // pixels from the line
         float line = 1.0 - smoothstep(0.3, 0.9, d);
         return mix(line, min(fw * 1.1, 0.85), smoothstep(0.3, 0.7, fw));
     }
@@ -108,10 +108,10 @@ fragment {
         #define kLine 0.4375
         highp float dist0 = max(materialParams.eyeZ - variable_objPos.z, 1.0);
         highp float zg = variable_objPos.z - materialParams.scroll.y;
-        float level = clamp(log2(materialParams.spacing * dist0 / kLine), 0.0, 3.999);
+        highp float level = clamp(log2(materialParams.spacing * dist0 / kLine), 0.0, 3.999);
         float k = floor(level);
         highp float gap = kLine * exp2(k);
-        float fw = max(fwidth(zg) / gap * getResolution().y / 959.0, 1e-4);   // lines per pixel
+        highp float fw = max(fwidth(zg) / gap * getResolution().y / 959.0, 1e-4);   // lines per pixel
         float line = mix(contourLine(zg / (2.0 * gap), 0.5 * fw), contourLine(zg / gap, fw), 1.0 - (level - k));
 
         float lum = materialParams.light.x + materialParams.light.y * diffuse + materialParams.light.z * rim;

@@ -1,6 +1,7 @@
 #include "WaylandClients.h"
 
 #include "GpuPlatform.h"
+#include "GpuSync.h"
 #include "Wlr.h"
 #include "scene/Gfx.h"
 #include "wm/WindowManager.h"
@@ -551,7 +552,9 @@ void WaylandClients::finishGpuWork() {
     EGLSurface prevDraw = eglGetCurrentSurface(EGL_DRAW), prevRead = eglGetCurrentSurface(EGL_READ);
     if (!eglMakeCurrent(wlr_egl_get_display(egl), EGL_NO_SURFACE, EGL_NO_SURFACE, wlr_egl_get_context(egl))) return;
     static auto finish = reinterpret_cast<void (*)()>(eglGetProcAddress("glFinish"));
-    if (finish) finish();
+    int fence = exportGpuFence();
+    if (fence >= 0) mGpu->setClientFence(fence);
+    else if (finish) finish();
     if (prevDisplay != EGL_NO_DISPLAY) eglMakeCurrent(prevDisplay, prevDraw, prevRead, prevContext);
     else eglMakeCurrent(wlr_egl_get_display(egl), EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }

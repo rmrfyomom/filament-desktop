@@ -14,7 +14,7 @@ material {
         { type : float3, name : glintColor },    // ripple highlights
         { type : float3, name : toSun },         // world space
         { type : float2, name : fadeRange },     // camera distance: full .. gone
-        { type : float,  name : time }
+        { type : float,  name : time, precision : high }
     ],
     variables : [ objPos, worldUp ]
 }
@@ -27,27 +27,31 @@ vertex {
 }
 
 fragment {
-    float causticField(float2 q, float tt) {
-        float2 p = mod(q, 6.2831853) - 250.0;
-        float2 i = p;
-        float c = 1.0;
-        const float inten = 0.005;
+    highp float causticField(highp float2 q, highp float tt) {
+        // Half precision near -250 would quantize a whole period to about 50 steps.
+        highp float2 p = mod(q, 6.2831853) - 250.0;
+        highp float2 i = p;
+        highp float c = 1.0;
+        highp float2 scaled = p * 0.005;
         for (int n = 0; n < 4; n++) {
-            float t = tt * (1.0 - (3.5 / float(n + 1)));
+            highp float t = tt * (1.0 - (3.5 / float(n + 1)));
             i = p + float2(cos(t - i.x) + sin(t + i.y), sin(t - i.y) + cos(t + i.x));
-            c += 1.0 / length(float2(p.x / (sin(i.x + t) / inten), p.y / (cos(i.y + t) / inten)));
+            // Multiply through by |sin * cos| to avoid component divisions at zero.
+            highp float2 wave = float2(sin(i.x + t), cos(i.y + t));
+            highp float2 v = scaled * wave.yx;
+            c += abs(wave.x * wave.y) * inversesqrt(max(dot(v, v), 1e-30));
         }
-        return c / 4.0;
+        return c * 0.25;
     }
 
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
-        float2 w = variable_objPos.xz;
-        float tt = materialParams.time * 0.45 + 11.0;
-        float c1 = causticField(w * 0.21, tt);
-        float2 wr = float2(w.x * 0.743 - w.y * 0.669, w.x * 0.669 + w.y * 0.743);
-        float c2 = causticField(wr * 0.137 + 2.3, tt * 0.87 + 3.0);
-        float c = 1.17 - pow(mix(c1, c2, 0.5), 1.4);
+        highp float2 w = variable_objPos.xz;
+        highp float tt = materialParams.time * 0.45 + 11.0;
+        highp float c1 = causticField(w * 0.21, tt);
+        highp float2 wr = float2(w.x * 0.743 - w.y * 0.669, w.x * 0.669 + w.y * 0.743);
+        highp float c2 = causticField(wr * 0.137 + 2.3, tt * 0.87 + 3.0);
+        highp float c = 1.17 - pow(mix(c1, c2, 0.5), 1.4);
         float web = clamp(pow(abs(c), 5.0), 0.0, 1.0);
 
         float3 V = getWorldViewVector();            // towards the viewer (downwards)

@@ -61,6 +61,7 @@ bool Shell::init(Host& host, ShellOptions const& options) {
 
     if (getenv("FD_DARK")) mTheme = Theme::dark();   // start in the dark theme
     setupView();
+    setQualityLevel(host.lowQuality() ? 3 : 0);
     resize();
 
     mBackend = host.createBackend(mWm, *mGfx, *mRaster);
@@ -172,15 +173,10 @@ void Shell::setTheme(Theme const& theme) {
 void Shell::setupView() {
     View& v = *mView;
     v.setPostProcessingEnabled(true);
-    // MSAA / FXAA: off unless the settings menu turns them on (edges are left to the
-    // display's density, plus the supersampling on low-DPI screens)
+    // MSAA / FXAA: off unless the settings menu turns them on
     applyRenderSettings();
 
-    // Software rendering (a VM without a GPU): no ambient occlusion, bloom or soft shadows.
-    bool low = mHost->lowQuality();
-
     View::AmbientOcclusionOptions ao;
-    ao.enabled = !low;
     ao.radius = 1.2f;
     ao.intensity = 0.8f;
     ao.power = 1.2f;
@@ -188,7 +184,6 @@ void Shell::setupView() {
     v.setAmbientOcclusionOptions(ao);
 
     View::BloomOptions bloom;
-    bloom.enabled = !low;
     bloom.strength = 0.04f;
     bloom.resolution = 512;
     bloom.levels = 7;
@@ -198,7 +193,6 @@ void Shell::setupView() {
 
     applyFog();
 
-    v.setShadowingEnabled(!low);
     v.setShadowType(View::ShadowType::PCSS);
     View::SoftShadowOptions soft;
     soft.penumbraScale = 2.5f;
@@ -218,6 +212,25 @@ void Shell::setupView() {
     mCamera->setExposure(kExposure);
 }
 
+// Reduce effects before resolution. The overlay always stays at native size.
+void Shell::setQualityLevel(int level) {
+    mView->setShadowingEnabled(level < 1);
+    auto ao = mView->getAmbientOcclusionOptions();
+    ao.enabled = level < 2;
+    mView->setAmbientOcclusionOptions(ao);
+    auto bloom = mView->getBloomOptions();
+    bloom.enabled = level < 3;
+    mView->setBloomOptions(bloom);
+    float scale = level >= 3 ? 0.75f : mHost->sceneScale();
+    View::DynamicResolutionOptions dr;
+    dr.enabled = scale != 1.0f;
+    dr.minScale = dr.maxScale = { scale, scale };
+    dr.homogeneousScaling = true;
+    dr.quality = View::QualityLevel::HIGH;
+    mView->setDynamicResolutionOptions(dr);
+    if (getenv("FD_PERF")) std::printf("scene: level %d, scale %.2f\n", level, scale);
+}
+
 void Shell::resize() {
     Host::Output out = mHost->output();
     int pw = out.pixelW, ph = out.pixelH;
@@ -232,17 +245,6 @@ void Shell::resize() {
         mPixelH = ph;
         mView->setViewport({ 0, 0, uint32_t(pw), uint32_t(ph) });
         mOverlayView->setViewport({ 0, 0, uint32_t(pw), uint32_t(ph) });
-        // Full-scene supersampling on low-density displays (Retina is already dense enough).
-        // Supersampling on low-density displays; on a slow (software-rendered) machine the 3D
-        // scene renders at 3/4 resolution instead. Window content (the overlay view) is
-        // always drawn at native resolution, so apps stay pixel-exact either way.
-        View::DynamicResolutionOptions dr;
-        float scale = mHost->lowQuality() ? 0.75f : 1.5f;
-        dr.enabled = mHost->lowQuality() || dpr < 1.5f;
-        dr.minScale = dr.maxScale = { scale, scale };
-        dr.homogeneousScaling = true;
-        dr.quality = View::QualityLevel::HIGH;
-        mView->setDynamicResolutionOptions(dr);
     }
     mCamera->setProjection(mScreen.fovDeg, double(pw) / double(std::max(ph, 1)), 0.5, 700.0 * kDepthScale,
                            Camera::Fov::VERTICAL);
@@ -897,13 +899,16 @@ void Shell::runAutoplay() {
     while (mAutoplayStep < mAutoplay.size() && mTime >= mAutoplay[mAutoplayStep].at) mAutoplay[mAutoplayStep++].run();
 }
 
-void Shell::frame(float dt) {
+bool Shell::frame(float dt) {
+    double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    double elapsed = mLastTick ? now - mLastTick : 0;
+    mLastTick = now;
     mTime += dt;
     // light perf log for development (FD_PERF=1)
-    mPerfTime += dt;
+    mPerfTime += elapsed;
     if (mPerfTime >= 5.0 && getenv("FD_PERF")) {
         std::printf("perf: %.1f fps (%.2f ms/frame), GPU %.2f ms/frame, %d%% direct\n", mPerfFrames / mPerfTime,
-                    mPerfTime * 1000.0 / mPerfFrames, mPerfGpuFrames ? mPerfGpuMs / mPerfGpuFrames : 0.0,
+                    mPerfFrames ? mPerfTime * 1000.0 / mPerfFrames : 0, mPerfGpuFrames ? mPerfGpuMs / mPerfGpuFrames : 0.0,
                     mPerfFrames ? 100 * mPerfDirectFrames / mPerfFrames : 0);
         std::fflush(stdout);
         mPerfGpuMs = 0;
@@ -916,15 +921,15 @@ void Shell::frame(float dt) {
     }
     if (getenv("FD_PERF")) {
         auto info = mRenderer->getFrameInfoHistory(1);
-        if (!info.empty() && info[0].gpuFrameDuration > 0) {
+        if (!info.empty() && info[0].gpuFrameDuration > 0 && info[0].frameId != mLastGpuFrame) {
+            mLastGpuFrame = info[0].frameId;
             mPerfGpuMs += double(info[0].gpuFrameDuration) * 1e-6;
             ++mPerfGpuFrames;
         }
     }
     if (mOptions.autoplay) runAutoplay();
     // the frame rate the settings menu can show, counted over half seconds
-    ++mFpsFrames;
-    mFpsTime += dt;
+    mFpsTime += elapsed;
     if (mFpsTime >= 0.5) {
         mFpsShown = int(std::lround(mFpsFrames / mFpsTime));
         mFpsFrames = 0;
@@ -983,7 +988,8 @@ void Shell::frame(float dt) {
     ts.clock = clockString();
     ts.battery = mBattery;
     ts.charging = mCharging;
-    ts.fps = mSettings.fps ? mFpsShown : -1;
+    int presented = mHost->presentedFps();
+    ts.fps = mSettings.fps ? (presented >= 0 ? presented : mFpsShown) : -1;
     if (mMenu.isOpen()) {
         if (mMenu.owner() == kSettingsMenu) ts.openStatus = TopBar::Hit::kSettings;
         else ts.openMenu = mMenu.owner();
@@ -1002,7 +1008,9 @@ void Shell::frame(float dt) {
     if (mPointerX >= 0) p = { mPointerX / mScreen.wPt * 2.0f - 1.0f, mPointerY / mScreen.hPt * 2.0f - 1.0f };
     if (!mDirect) mBackground.update(*mGfx, t, dt, p, mScreen, mWindows.scroll());
 
-    if (mRenderer->beginFrame(mSwapChain)) {
+    bool rendered = mRenderer->beginFrame(mSwapChain);
+    if (rendered) {
+        ++mFpsFrames;
         ++mPerfFrames;
         if (mDirect) {
             // only the fullscreen window: the overlay view alone, opaque, its layer only
@@ -1026,6 +1034,7 @@ void Shell::frame(float dt) {
     if (mOptions.quitAfterScreenshot && !mOptions.screenshotPath.empty() &&
         mShotsWritten.load() >= int(mOptions.screenshotAt.size()))
         mQuit = true;
+    return rendered;
 }
 
 namespace {

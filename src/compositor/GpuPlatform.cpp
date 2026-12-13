@@ -1,4 +1,7 @@
 #include "GpuPlatform.h"
+#include "GpuSync.h"
+#include <sys/eventfd.h>
+#include <cstdlib>
 
 #include <wlr/render/dmabuf.h>
 #include <drm_fourcc.h>
@@ -165,6 +168,20 @@ uint32_t GpuPlatform::getDefaultFramebufferObject() noexcept {
     // called once by Filament (it keeps the name): the storage behind it follows the frame size
     if (!mGl) mGl = new Gl();
     if (!mFbo) {
+        if (getenv("FD_PERF")) {
+            auto str = reinterpret_cast<const unsigned char* (*)(unsigned)>(eglGetProcAddress("glGetString"));
+            if (str) {
+                std::printf("Filament: %s, %s, %s\n", str(0x1F01), str(0x1F02), str(0x8B8C));
+                auto precision = reinterpret_cast<void (*)(unsigned, unsigned, int*, int*)>(
+                    eglGetProcAddress("glGetShaderPrecisionFormat"));
+                if (precision && std::strstr(reinterpret_cast<const char*>(str(0x1F02)), "OpenGL ES")) {
+                    int range[2]{}, medium = 0, high = 0;
+                    precision(0x8B30, 0x8DF1, range, &medium);
+                    precision(0x8B30, 0x8DF2, range, &high);
+                    std::printf("fragment precision: mediump %d bits, highp %d bits\n", medium, high);
+                }
+            }
+        }
         GLint prevFb = 0, prevRb = 0;
         mGl->GetIntegerv(kDrawFramebufferBinding, &prevFb);
         mGl->GetIntegerv(kRenderbufferBinding, &prevRb);
@@ -181,6 +198,24 @@ uint32_t GpuPlatform::getDefaultFramebufferObject() noexcept {
         mGl->BindRenderbuffer(kRenderbuffer, GLuint(prevRb));
     }
     return mFbo;
+}
+
+GpuPlatform::~GpuPlatform() {
+    if (mClientFence >= 0) close(mClientFence);
+    if (mFence >= 0) close(mFence);
+    delete mGl;
+}
+
+void GpuPlatform::setClientFence(int fd) {
+    // If beginFrame skipped, a later fence on the same producer covers both batches.
+    int prior = mClientFence.exchange(fd);
+    if (prior >= 0) close(prior);
+}
+
+void GpuPlatform::beginFrame(int64_t clock, int64_t interval, uint32_t id) noexcept {
+    PlatformEGLHeadless::beginFrame(clock, interval, id);
+    int fence = mClientFence.exchange(-1);
+    if (fence >= 0) importGpuFence(fence);
 }
 
 void GpuPlatform::commit(SwapChain* swapChain) noexcept {
@@ -230,7 +265,18 @@ void GpuPlatform::commit(SwapChain* swapChain) noexcept {
         mGl->BindFramebuffer(kDrawFramebuffer, t.fbo);
         mGl->BlitFramebuffer(0, 0, w, h, 0, h, w, 0, kColorBufferBit, kNearest);   // bottom-up -> top-down
         if (scissor) mGl->Enable(kScissorTest);
-        mGl->Flush();
+        if (mCompletion >= 0) {
+            int fence = exportGpuFence();
+            mFence = fence;
+            if (!mLoggedSync && getenv("FD_PERF")) {
+                std::printf("output sync: %s\n", fence >= 0 ? "native fence" : "driver thread wait");
+                mLoggedSync = true;
+            }
+            if (fence < 0) {
+                static auto finish = reinterpret_cast<void (*)()>(eglGetProcAddress("glFinish"));
+                finish();
+            }
+        } else mGl->Flush();
         written = true;
     }
     mGl->BindFramebuffer(kReadFramebuffer, GLuint(prevRead));
@@ -243,6 +289,9 @@ void GpuPlatform::commit(SwapChain* swapChain) noexcept {
         if (target == mTarget) mWritten = written;
     }
     PlatformEGLHeadless::commit(swapChain);
+    if (mCompletion >= 0) {
+        while (eventfd_write(mCompletion, 1) < 0 && errno == EINTR) {}
+    }
 }
 
 } // namespace fd

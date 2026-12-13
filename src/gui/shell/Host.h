@@ -38,6 +38,9 @@ public:
     // A slower machine (software rendering in a VM): drop the costly effects.
     virtual bool lowQuality() const { return false; }
 
+    virtual float sceneScale() const { return lowQuality() ? 0.75f : 1.0f; }
+    virtual int presentedFps() const { return -1; }
+
     // ---- output
     struct Output {
         int pixelW = 1440, pixelH = 900;      // device pixels

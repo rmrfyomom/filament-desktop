@@ -52,6 +52,8 @@ public:
     filament::SwapChain* createSwapChain(filament::Engine& engine, uint64_t flags) override;
     void frameRendered(filament::Engine& engine, filament::Renderer& renderer, int width, int height) override;
     bool lowQuality() const override { return mLowQuality; }
+    float sceneScale() const override { return mSupersample ? 1.5f : Host::sceneScale(); }
+    int presentedFps() const override { return mPresentedFps; }
     Output output() const override;
     void setCursor(CursorShape shape) override;
     std::string resourceDir() const override;
@@ -66,6 +68,9 @@ private:
     void onFrame();
     void present();            // the CPU path: the read-back frame
     void renderGpuFrame(float dt);
+    void onGpuSubmitted();
+    void finishGpuFrame();
+    void recordFrame();
     void* outputImage(wlr_buffer* buffer);   // the output buffer as an EGL image (cached)
     void pointerMoved(uint32_t timeMs);
     bool handleKey(Keyboard& kb, uint32_t keycode, bool pressed);
@@ -81,7 +86,7 @@ private:
     wlr_xcursor_manager* mXcursor = nullptr;
     wlr_seat* mSeat = nullptr;
     std::vector<std::unique_ptr<Keyboard>> mKeyboards;
-    Listener mNewOutput, mNewInput, mOutputFrame, mOutputRequestState, mOutputDestroy;
+    Listener mPresented, mNewOutput, mNewInput, mOutputFrame, mOutputRequestState, mOutputDestroy;
     Listener mCursorMotion, mCursorMotionAbs, mCursorButton, mCursorAxis, mCursorFrame, mRequestCursor;
     std::string mSocket;
 
@@ -89,7 +94,14 @@ private:
     WaylandClients* mClients = nullptr;   // owned by the shell
     std::vector<AppInfo> mApps;
     float mScale = 1.0f;
-    bool mLowQuality = false;
+    bool mLowQuality = false, mSupersample = false, mAdaptive = false;
+    double mPresentStart = 0;
+    int mPresentedFps = 0, mPresentedCount = 0, mPerfPresented = 0;
+    int mLevel = 0, mOver = 0, mUnder = 0;
+    int mCompletion = -1, mFence = -1;
+    wl_event_source* mCompletionSource = nullptr;
+    wl_event_source* mFenceSource = nullptr;
+    wlr_buffer* mPending = nullptr;
     double mLastFrame = 0;
     double mPerfStart = 0, mPerfBusy = 0;
     int mPerfFrames = 0;

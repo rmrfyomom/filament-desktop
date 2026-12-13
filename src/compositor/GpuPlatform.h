@@ -5,6 +5,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -34,6 +35,11 @@ public:
     void setTarget(EGLImageKHR image, int width, int height);
     // true once the frame since the last setTarget() has been copied into its target
     bool targetWritten();
+    void setCompletionFd(int fd) { mCompletion = fd; }
+    int takeFence() { return mFence.exchange(-1); }
+    void setClientFence(int fd);
+    ~GpuPlatform() override;
+    void beginFrame(int64_t clock, int64_t interval, uint32_t id) noexcept override;
 
     // ---- Filament's side (driver thread)
     filament::backend::Driver* createDriver(void* sharedContext, DriverConfig const& config) override;
@@ -46,6 +52,9 @@ private:
     struct TargetFbo { unsigned rb = 0, fbo = 0; };
     void ensureFrameStorage();
 
+    bool mLoggedSync = false;
+    int mCompletion = -1;
+    std::atomic<int> mFence{-1}, mClientFence{-1};
     std::string mRenderNode;
     Gl* mGl = nullptr;   // GL entry points, loaded on the driver thread
 

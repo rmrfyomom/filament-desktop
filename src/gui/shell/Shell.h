@@ -50,7 +50,9 @@ public:
     void pointerAxis(float dx, float dy);       // scroll, in points
     void pointerLeave();                        // left the output (host window lost the pointer)
     void key(KeyEvent const& k);
-    void frame(float dt);
+    bool frame(float dt);
+    void setQualityLevel(int level);
+    bool directMode() const { return mDirect; }
     void shutdown();
     bool quitRequested() const { return mQuit; }
     bool fullscreenOnTop() const;   // the current desktop's top window is fullscreen
@@ -167,7 +169,8 @@ private:
     size_t mShotIndex = 0;
     std::atomic<int> mShotsWritten{ 0 };
     bool mQuit = false;
-    double mPerfTime = 0;
+    double mPerfTime = 0, mLastTick = 0;
+    uint32_t mLastGpuFrame = 0;
     int mPerfFrames = 0;
 };
 
