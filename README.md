@@ -6,10 +6,10 @@ into it, with Ghostty in the dock), and as a macOS app with mock windows, the te
 
 - **Background (light):** under water on a sunny day, Frutiger Aero style. Looking slightly up through clear azure water, deepening into marine blue, over smooth dunes. The rippling water surface overhead is lit by the sun, with bright webs of light, Snell's window and the sun itself shimmering through it, and fades into the distance. Shafts of sunlight fan down through blue murk towards the horizon. The smooth sandy floor (a real sand texture, with big, never-repeating caustics drifting over it) turns water-blue with distance. Air bubbles leave the sand tiny and grow as they wobble up to the surface, each a clear refracting lens that warps what is behind it. There's a gentle mouse parallax.
 - **Dark mode:** the moon/sun switch in the top bar flips to a sunset in the desert, live. A black sky full of stars and a few four-pointed sparkles, a cream sun with orange bands setting behind the dunes in a hot pink glow, and dunes drawn only as contour lines: gold in front of the sun, coral, pink and magenta out to the sides, the foreground sinking into black. The near dunes roll slowly towards you, endless and made up as they come: they rise out of the sand ahead of the far dunes (which stay put, like the sun) and pass beneath you. The parallax still follows the mouse. It matches a reference design (colours included: painted parts invert the tone mapper, see `sceneColorFor`). Windows go black, text white, the accent hot pink. Open windows, the dock and the corner cube keep their state.
-- **Top bar:** flat, just its elements floating over the wallpaper, every text pixel-exact (drawn by the overlay view like window content): desktop numbers with a pill on the selected one (it eases between desktops with easeOutExpo), the focused app's name and menus, and on the right the theme switch, search, battery, Wi-Fi, control centre and a live clock. A frosted slab behind them can be switched back on (`kShowSlab` in `TopBar.cpp`).
+- **Top bar** displays workspaces, menus, the clock and system tools. The gear opens Desktop Settings. The battery appears only when Linux reports a system battery.
 - **Dock:** white "liquid glass" cubes hanging above the bottom edge, with no shelf (`kShowShelf` in `Dock.cpp` brings it back). The custom shader refracts what's behind it in screen space. On the active cube in the corner, each face (front, back and the side walls) is clear in the middle, and towards its borders the content stretches and rolls like the rim of a liquid-glass panel. Each cube is the app-icon squircle extruded straight back, like the windows: rounded only in its outline, with crisp edges. A mirror clear coat and a rim light slide over the glass as the cubes turn and lean towards the pointer. Each icon is a billboard inside its cube, so it always faces the camera. The apps are Linux ones (Files, Chrome, Firefox, Ghostty, VS Code, Docker, Obsidian, Blender, Spotify, Discord, Telegram, Settings, Trash). Their icons come from the Papirus icon theme, as a Linux desktop would show them: each app's own logo, no squircle tile, since the cube already gives it one. Without the icons, the dock falls back to generated art. The dock magnifies under the pointer like macOS, shows tooltips, and marks running apps with dots.
 - **Focused app:** its cube jumps out of the dock to the bottom-left corner, grows and keeps spinning there; the liquid edge stretch is only on this cube. When focus moves on, it flies back.
-- **Windows:** 3D slabs with a title bar and flat traffic lights, floating without a drop shadow (`kWindowShadow` in `WindowLayer.cpp`). They grow out of their app's cube when opened, shrink back into it when closed or minimized, lift and tilt while you drag them, and resize live without stretching their rounded corners. Each window shows its app's content pixel for pixel (see *Window content* below). For now the content is mock app UI drawn with real text (terminal, file manager, editor, browser, music player, notes) in the desktop's light or dark scheme. A screenshot at `Resources/screens/<app id>.png` in the app bundle replaces an app's mock.
+- **Windows** have native-resolution titles and monochrome controls on the right. Windows grow from their app cube, minimize back to it and close by dropping below the screen. The compositor honors explicit Wayland requests for client decorations. Chrome and Chromium also get their own frame when they do not negotiate decorations. The macOS stage uses mock content.
 
 ## Build & run
 
@@ -38,7 +38,7 @@ cmake -S . -B build -G Ninja -DFILAMENT_DIR=$FILAMENT_DIR && cmake --build build
 
 The flake builds Filament from source (`nix/filament.nix`: clang + libc++, OpenGL ES over EGL, no X11), the compositor (`nix/package.nix`), a NixOS module (`nix/module.nix`: `programs.filament-desktop.enable`, the dock's apps, start after a login on tty1) and the ISO (`nix/iso.nix`).
 
-**The test image.** Boot it (QEMU, UTM, or real hardware), log in as `demo` / `demo` on tty1 and the desktop starts with Ghostty in the dock. Ctrl+Alt+Backspace leaves the session, Ctrl+Alt+F2 opens another console. Without a GPU (a VM on a Mac) it renders in software and switches to a lighter profile on its own: no ambient occlusion, bloom or shadows, and the 3D scene at 3/4 resolution (window contents stay at full resolution). It is usable but slow, about 8 frames per second at 1440×900 on an M4. On a machine with a GPU, Mesa uses the hardware.
+**The test image.** Boot it (QEMU, UTM, or real hardware), log in as `demo` / `demo` on tty1 and the desktop starts with Ghostty, Chrome, Firefox, btop, Blender, Obsidian, Cursor, rootless Docker with LazyDocker, and Settings in the dock. Spotify is included on x86-64. Ctrl+Alt+Backspace leaves the session, Ctrl+Alt+F2 opens another console. Without a GPU (a VM on a Mac) it renders in software and switches to a lighter profile on its own: no ambient occlusion, bloom or shadows, and the 3D scene at 3/4 resolution (window contents stay at full resolution). It is usable but slow, about 8 frames per second at 1440×900 on an M4. On a machine with a GPU, Mesa uses the hardware.
 
 **Linux rendering.** The default GPU profile starts at native resolution. When frames consistently approach the display refresh budget, the compositor disables shadows first, then ambient occlusion, then bloom and reduces the 3D scene to 75% on each axis. It restores quality in reverse order after sustained headroom. Text and client content remain native. The software profile starts at the lowest level.
 
@@ -52,22 +52,32 @@ On Linux, ⌘ is the Super (logo) key and ⌥ is Alt.
 
 | Action | How |
 | --- | --- |
-| Open an app | Click its cube in the dock (⌥-click: start it fullscreen, as a game would) |
+| Open an app | Click its cube. Ctrl-click requests a new window on this desktop, even if the app is open elsewhere. Single-instance apps can reuse a window. |
 | New window of the focused app | Click the spinning corner cube (or its empty dock slot), or ⌘N |
 | Focus / raise | Click a window, or the app's cube |
 | Move a window | Drag its title bar (a maximized window restores while dragging) |
 | Resize | Drag any edge or corner |
-| Close / minimize | Red / yellow traffic light, or ⌘W / ⌘M |
-| Fullscreen | Green traffic light, or ⌃⌘F. To leave, touch the top edge: the title strip slides down with the traffic lights, then click green |
+| Close / minimize | Rightmost / leftmost title control, or ⌘W / ⌘M |
+| Fullscreen | Middle control or ⌃⌘F. Move the pointer to the top to reveal the controls again. |
 | Maximize (fill the area between menu bar and dock) | Double-click the title bar, or ⌘F |
 | Restore a minimized window | Click its app in the dock |
 | Switch desktop | Click a pill in the top bar, Ctrl+1…4, or Ctrl+← / → (the wallpaper shifts with the camera) |
 | Move a window to another desktop | Ctrl+Shift+1…4 or Ctrl+Shift+← / →; while dragging it, Ctrl+← / →, or push it against the screen's edge for a moment, or drop it on a desktop number; or the Window menu. It stays on screen while the desktops slide past |
 | Unfocus everything | Click the empty desktop |
 | Menus | File, Edit (sends the app its own Ctrl shortcuts), View, Window, Help (the shortcuts) open from the top bar |
-| Settings | The gear in the top bar: MSAA, FXAA, a frame-rate readout, the UI scale (like display scaling) |
+| Settings | Click the gear or press ⌘, to open the built-in settings window |
+| Default terminal | ⌘Return |
+| System tools | Click Wi-Fi, Bluetooth, volume or activity in the top bar |
 | Light / dark mode | The moon / sun switch in the top bar |
 | Quit | ⌘Q |
+
+### Desktop Settings
+
+Changes are saved to `$XDG_CONFIG_HOME/filament-desktop/settings.conf` (default `~/.config/filament-desktop/settings.conf`). Use the arrows to change the theme, scale, terminal or system tools. Click a toggle to change MSAA, FXAA or the FPS display. Dynamic mode switches to dark at 21:00 and light at 06:00 in the system time zone. The live image defaults to UTC. The sun or moon button selects a fixed theme.
+
+On Linux the compositor updates the GNOME color-scheme preference, and the GTK settings portal publishes it to apps following the system theme. The image configures Ghostty with `theme = light:Adwaita,dark:Adwaita Dark`. Apps with a forced theme may ignore the system preference.
+
+The Linux tool launchers use Ghostty, foot, kitty or Alacritty. Choose nmtui or nmcli for Wi-Fi, bluetui or bluetoothctl for Bluetooth, pulsemixer or alsamixer for volume, and btop or top for monitoring. The macOS stage simulates app launches.
 
 Dev flags: `--autoplay` runs a scripted demo through the real input handlers (open apps, drag, minimize, switch desktops, close, resize, maximize, dark mode, fullscreen and back). `--launch spotify` starts an app right away; `--launch spotify:fullscreen` starts it as an app that asks for fullscreen itself. `--fullscreen` runs the whole desktop fullscreen on the Mac. `--screenshot out.png --at 2,5.5 --quit` writes PNGs of the output at those times. `--size 1280x800` sets the window size. `FD_PERF=1` prints the frame rate, the GPU time per frame and how much of it ran in direct mode. `FD_DARK=1` starts in dark mode.
 
@@ -100,11 +110,11 @@ materials/     Filament materials: glass_cube, frosted, window, content, depth_o
 - **Window content.** Client pixels never go through the 3D pipeline's tone mapping, bloom or supersampling. A second Filament view (`Shell::mOverlayView`, with its own small scene) draws only the content quads, at native resolution with post-processing off, over the finished frame. The texture is sRGB and the content material encodes it straight back, so the screen receives the client's exact bytes. Depth-only stand-ins of the window slabs, dock cubes and tooltip hide content wherever those are in front. A settled window has no tilt and sits on whole device pixels, and its slab is scaled for the depth of its front face, so the content is exactly one texel per pixel at any depth. The slab keeps a lit copy of the content in the main view, for the glass cubes to refract.
 - **Fullscreen and direct mode.** A fullscreen window covers the whole output, with no decorations, in front of the dock and menu bar. Clients get the full screen size, and can ask for fullscreen themselves (`WindowManager::setFullscreen`, which `xdg_toplevel.set_fullscreen` maps to). Once it has settled on top of the current desktop, the shell enters direct mode. The 3D view is not rendered, and the background, dock and menu bar stop updating. Only the overlay view draws, opaque and limited to that window's layer, so the screen gets just the app's pixels. Measured with Spotify on the M4 at 120 Hz, the shell's GPU time per frame drops from about 5.9 ms (light) / 3.1 ms (dark) windowed to about 0.4 ms fullscreen. The next step on Linux is handing the client's buffer straight to the display (direct scanout), skipping even that.
 - **Layers.** The landscape is scaled about the camera (`kDepthScale`). The picture is unchanged, but every part of it sits far behind the UI, so the dock and windows can never intersect it.
-- **Anti-aliasing.** MSAA and FXAA are off. The 3D scene starts at native resolution on hardware. The settings menu can enable MSAA and FXAA. The glass uses specular anti-aliasing and fades its clear coat at grazing angles, so thin silhouettes don't sparkle.
+- **Anti-aliasing.** MSAA and FXAA are off. The 3D scene starts at native resolution on hardware. Desktop Settings can enable MSAA and FXAA. The glass uses specular anti-aliasing and fades its clear coat at grazing angles, so thin silhouettes don't sparkle.
 - **Theme.** Every colour and light level lives in `scene/Theme.h` (`Theme::light()`, `Theme::dark()`). Switching calls `Shell::setTheme`: the environment (sky, reflections, sun) is regenerated, and every other component recolours itself through its `setTheme()`, without rebuilding anything. Each theme has its own landscape in `Background`: one is shown at a time. The retro sun and the stars are baked into a 3072 px sky with its own 1024 px cubemap so they stay crisp. In the dark theme the fog stops short of the sky, so the night sky stays dark.
 - **Glass and the sun.** The glass cubes are on their own light channel: they take the environment's reflections but not the directional sun, whose highlight on a perfectly smooth face would bloom into a white blob.
 
 ## Notes / limitations
 
-- Menus and status items are mock data. The battery drains slowly, then charges back up.
+- Status icons are launchers. Wi-Fi, Bluetooth and volume icons do not display live device state.
 - The app links Homebrew's SDL3 dylib, so the bundle is for local use and is not redistributable as is.

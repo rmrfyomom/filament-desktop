@@ -1,7 +1,7 @@
 # The Filament Desktop compositor: the GUI (src/gui) + the Wayland compositor (src/compositor).
 { lib, llvmPackages, cmake, ninja, pkg-config, makeWrapper, filament, wlroots_0_19, wayland, wayland-protocols,
   wayland-scanner, libxkbcommon, pixman, libdrm, libGL, pango, cairo, librsvg, gdk-pixbuf, glib,
-  adwaita-icon-theme, src }:
+  adwaita-icon-theme, dbus, gsettings-desktop-schemas, src }:
 
 llvmPackages.libcxxStdenv.mkDerivation {
   pname = "filament-desktop";
@@ -17,6 +17,8 @@ llvmPackages.libcxxStdenv.mkDerivation {
   # The session launcher: no GPU (a VM) -> software OpenGL and the light-weight render profile.
   postInstall = ''
     makeWrapper $out/bin/filament-desktop $out/bin/filament-desktop-session \
+      --prefix PATH : ${dbus}/bin \
+      --prefix XDG_DATA_DIRS : ${gsettings-desktop-schemas}/share/gsettings-schemas/${gsettings-desktop-schemas.name} \
       --prefix XDG_DATA_DIRS : ${adwaita-icon-theme}/share \
       --set-default XCURSOR_THEME Adwaita \
       --set-default XDG_SESSION_TYPE wayland \

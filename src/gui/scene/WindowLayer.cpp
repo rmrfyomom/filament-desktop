@@ -17,17 +17,16 @@ namespace {
 constexpr float kThick = 0.14f;
 constexpr float kRadius = 0.10f;
 constexpr bool kWindowShadow = false;
-constexpr float kButtonR = 6.0f;
+constexpr float kButtonR = 9.0f;
 constexpr float kButtonX0 = 18.0f;
-constexpr float kButtonStep = 20.0f;
+constexpr float kButtonStep = 25.0f;
 constexpr float kOpenTime = 0.5f;
 constexpr float kCloseTime = 0.38f;
 constexpr float kSourceZ = 3.0f;
 constexpr float kContentLift = 0.001f;
 constexpr float kFullscreenZ = 5.0f;     // in front of the dock and menu bar (both at 3)   // content quad, just in front of the slab's face (local)
 
-const unsigned kButtonColors[3] = { 0xff5f57, 0xfebc2e, 0x28c840 };
-const char* kButtonGlyphs[3] = { "xmark", "minus", "plus" };
+const char* kButtonGlyphs[3] = { "xmark", "arrow.up.left.and.arrow.down.right", "minus" };
 
 } // namespace
 
@@ -40,7 +39,8 @@ void WindowLayer::setTheme(Theme const& theme) {
     }
 }
 
-void WindowLayer::create(Gfx& gfx, Theme const& theme, ClientBackend* backend) {
+void WindowLayer::create(Gfx& gfx, Theme const& theme, ClientBackend* backend, Settings const& settings) {
+    mSettings = &settings;
     mTheme = theme;
     mBackend = backend;
 }
@@ -86,17 +86,18 @@ WindowLayer::View& WindowLayer::createView(Gfx& gfx, Window const& w, Dock const
     if (!kWindowShadow) gfx.setVisible(v.shadow, false);
 
     for (int i = 0; i < 3; ++i) {
-        // flat, unlit discs lying on the title bar, like macOS
+        // Subtle hover background behind each monochrome control.
         v.miBtn[i] = gfx.instance(Mat::Sprite);
         v.miBtn[i]->setParameter("image", gfx.circleTexture(), gfx.sampler(true));
         v.miBtn[i]->setParameter("exposureComp", 1.0f);
         v.buttons[i] = gfx.createRenderable(gfx.quad, v.miBtn[i], {}, v.root);
-        v.glyphs[i].create(gfx, v.root);
-        v.glyphs[i].setSymbol(gfx, kButtonGlyphs[i], 7.0f, 800, { 0.25f, 0.1f, 0.08f, 0.85f }, mScreen.dpr);
+        v.glyphs[i].create(gfx, v.root, 5, true);
+
         v.glyphs[i].setOpacity(0.0f);
     }
-    v.title.create(gfx, v.root);
+    v.title.create(gfx, v.root, 4, true);
 
+    if (w.clientDecorated) v.chrome.snap(0);
     v.x.snap(w.rect.x);
     v.y.snap(w.rect.y);
     v.w.snap(w.rect.w);
@@ -120,6 +121,7 @@ void WindowLayer::destroyView(Gfx& gfx, View& v) {
     auto& engine = gfx.engine();
     for (filament::MaterialInstance* mi : { v.miSlab, v.miContent, v.miStrip, v.miShadow, v.miDepth, v.miBtn[0], v.miBtn[1], v.miBtn[2] })
         gfx.release(mi);
+    if (v.panel) engine.destroy(v.panel);
     if (v.stripTex) engine.destroy(v.stripTex);
 }
 
@@ -166,7 +168,7 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
     for (auto& [id, v] : mViews) {
         if (!wm.find(id) && v.phase != Phase::Closing) {
             v.phase = Phase::Closing;
-            v.anchor = dock.anchorOf(v.appId);
+            v.anchor = { visualRect(v).cx(), screen.hPt + v.h.value * 0.15f };
             if (!v.visible) { v.p = 0.0f; }
         }
     }
@@ -232,7 +234,7 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
             if (id == mInteractive) v.z.target += 2.5f;
             // fullscreen: in front of the dock and the menu bar, undecorated
             if (w->fullscreen) v.z.target = kFullscreenZ;
-            v.chrome.target = w->fullscreen ? 0.0f : 1.0f;
+            v.chrome.target = w->fullscreen || w->clientDecorated ? 0.0f : 1.0f;
             v.focus.target = wm.focused() == id ? 1.0f : 0.0f;
         }
         v.x.update(dt);
@@ -259,8 +261,8 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
         float cx = lerp(v.anchor.x, r.cx(), ep);
         float cy = lerp(v.anchor.y, r.cy(), ep);
         float z = lerp(kSourceZ, v.z.value, ep);
-        float scale = lerp(0.05f, 1.0f, e);
-        float swoop = (1.0f - ep);
+        float scale = lerp(v.phase == Phase::Closing ? 0.22f : 0.05f, 1.0f, e);
+        float swoop = v.phase == Phase::Closing ? 0.0f : (1.0f - ep);
         // Scale and place the slab so that its *content plane* (the front face), not its
         // middle, maps one point to one point: then a settled window shows the client's
         // pixels 1:1 whatever its depth in the stack.
@@ -280,7 +282,19 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
         v.miSlab->setParameter("focus", f);
         v.miSlab->setParameter("titleHeight", th * k);
         if (mBackend) {
-            Texture* tex = mBackend->contentTexture(id);
+            if (w && id == mSettings->window) {
+                float h = w->rect.h - (w->fullscreen ? 0 : kTitleH);
+                if (v.revision != mSettings->revision || v.panelW != w->rect.w || v.panelH != h || v.panelDpr != screen.dpr) {
+                    v.panelW = w->rect.w;
+                    v.panelH = h;
+                    v.panelDpr = screen.dpr;
+                    v.revision = mSettings->revision;
+                    auto pixels = mSettings->draw(gfx.raster(), v.panelW, h, screen.dpr, mTheme.kind == Theme::Kind::Dark);
+                    gfx.updateTexture(v.panel, pixels, false);
+                    v.boundTex = nullptr;
+                }
+            }
+            Texture* tex = v.panel ? v.panel : mBackend->contentTexture(id);
             if (tex && tex != v.boundTex) {
                 // an sRGB texture decodes when sampled; a plain RGBA one (a buffer shared with the
                 // compositor on the GPU) holds the sRGB bytes as they are
@@ -300,7 +314,7 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
             gfx.setTransform(v.content, mat4f::translation(float3{ 0, -th * k * 0.5f, front }) *
                                             mat4f::scaling(float3{ wW * k, ch * k, 1.0f }));
             v.miContent->setParameter("sizePx", float2{ wW, ch } * screen.dpr);
-            v.miContent->setParameter("radiusPx", kRadius / k * screen.dpr * chrome);   // square when fullscreen
+            v.miContent->setParameter("radiusPx", kRadius / k * screen.dpr * (w && w->clientDecorated && !w->fullscreen ? 1.0f : chrome));
         }
         bool fullscreen = w && w->fullscreen;
         if (fullscreen != v.direct) {
@@ -350,7 +364,7 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
         gfx.setTransform(v.shadow, mat4f::translation(float3{ 0, -lerp(6.0f, 14.0f, f) * k, -kThick * 0.5f - 0.05f }) *
                                        mat4f::scaling(float3{ quad.x * 2, quad.y * 2, 1 }));
 
-        // traffic lights
+        // Right-aligned window controls
         float frontZ = kThick * 0.5f;
         float by = wH * k * 0.5f - kTitleH * k * 0.5f;
         bool hoverGroup = mHover.id == id &&
@@ -358,15 +372,18 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
         v.glyphAlpha.target = hoverGroup ? 1.0f : 0.0f;
         v.glyphAlpha.update(dt);
         for (int i = 0; i < 3; ++i) {
-            float3 col = hex(kButtonColors[i]) * f + mTheme.windowEdge * (1.0f - f);
-            if (hoverGroup) col = hex(kButtonColors[i]);
-            v.miBtn[i]->setParameter("color", float4(col, 1.0f) * chrome);
-            float bx = -wW * k * 0.5f + (kButtonX0 + float(i) * kButtonStep) * k;
+            v.miBtn[i]->setParameter("color", float4(mTheme.windowEdge, 1.0f) *
+                (0.3f * clamp01(v.glyphAlpha.value) * chrome));
+            float bx = wW * k * 0.5f - (kButtonX0 + float(i) * kButtonStep) * k;
             float rr = kButtonR * k;
             gfx.setTransform(v.buttons[i], mat4f::translation(float3{ bx, by, frontZ + 0.002f }) *
                                                mat4f::scaling(float3{ rr * 2.0f, rr * 2.0f, 1.0f }));
-            v.glyphs[i].setOpacity(clamp01(v.glyphAlpha.value) * chrome);
-            gfx.setTransform(v.glyphs[i].entity, v.glyphs[i].transformAt(float3{ bx, by, frontZ + 0.004f }, k));
+            float4 ink = mTheme.textPrimary;
+            v.glyphs[i].setSymbol(gfx, kButtonGlyphs[i], 11, 600, { ink.x, ink.y, ink.z, 1 }, screen.dpr);
+            v.glyphs[i].setOpacity(chrome * (0.72f + 0.28f * f));
+            auto pos = v.glyphs[i].crispCenter(r.cx() + bx / k, r.cy() - by / k, screen.dpr);
+            gfx.setTransform(v.glyphs[i].entity, v.glyphs[i].transformAt(
+                float3{ (pos.x - r.cx()) * k, (r.cy() - pos.y) * k, front }, k));
         }
 
         // title
@@ -380,7 +397,8 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
             v.title.setText(gfx, w->title, ts, screen.dpr);
         }
         v.title.setOpacity(chrome);
-        gfx.setTransform(v.title.entity, v.title.transformAt(float3{ 0, by, frontZ + 0.003f }, k));
+        auto center = v.title.crispCenter(r.cx(), r.y + kTitleH * 0.5f, screen.dpr);
+        gfx.setTransform(v.title.entity, v.title.transformAt(float3{ (center.x - r.cx()) * k, (r.cy() - center.y) * k, front }, k));
 
         // nothing of it shows outside its own desktop (a window pushed past the screen's edge
         // must not peek into the next one); 0..1 across the screen
@@ -389,6 +407,10 @@ void WindowLayer::update(Gfx& gfx, float t, float dt, WindowManager const& wm, S
         for (filament::MaterialInstance* mi : { v.miSlab, v.miContent, v.miStrip, v.miDepth, v.miBtn[0], v.miBtn[1],
                                                 v.miBtn[2], v.glyphs[0].mi, v.glyphs[1].mi, v.glyphs[2].mi, v.title.mi })
             mi->setParameter("clipX", clip);
+        float left = std::max(slot, (r.x + 12) / screen.wPt);
+        float right = std::min(slot + 1, (r.x + r.w - 86) / screen.wPt);
+        if (right > left) v.title.mi->setParameter("clipX", float2{ left, right });
+        else v.title.setOpacity(0);
     }
     for (WindowId id : dead) {
         destroyView(gfx, mViews[id]);
@@ -414,9 +436,9 @@ WindowLayer::Hit WindowLayer::hitTest(float x, float y, WindowManager const& wm)
             h.part = Part::Content;
             if (revealShown() && y < r.y + kTitleH) {
                 h.part = Part::Title;
-                Part parts[3] = { Part::Close, Part::Minimize, Part::Zoom };
+                Part parts[3] = { Part::Close, Part::Zoom, Part::Minimize };
                 for (int i = 0; i < 3; ++i) {
-                    float bx = r.x + kButtonX0 + float(i) * kButtonStep, by = r.y + kTitleH * 0.5f;
+                    float bx = r.x + r.w - kButtonX0 - float(i) * kButtonStep, by = r.y + kTitleH * 0.5f;
                     if ((x - bx) * (x - bx) + (y - by) * (y - by) < 9.0f * 9.0f) h.part = parts[i];
                 }
             }
@@ -436,10 +458,10 @@ WindowLayer::Hit WindowLayer::hitTest(float x, float y, WindowManager const& wm)
             h.edges = edges;
             return h;
         }
-        if (y < r.y + kTitleH) {
-            Part parts[3] = { Part::Close, Part::Minimize, Part::Zoom };
+        if (!w->clientDecorated && y < r.y + kTitleH) {
+            Part parts[3] = { Part::Close, Part::Zoom, Part::Minimize };
             for (int i = 0; i < 3; ++i) {
-                float bx = r.x + kButtonX0 + float(i) * kButtonStep, by = r.y + kTitleH * 0.5f;
+                float bx = r.x + r.w - kButtonX0 - float(i) * kButtonStep, by = r.y + kTitleH * 0.5f;
                 if ((x - bx) * (x - bx) + (y - by) * (y - by) < 9.0f * 9.0f) {
                     h.part = parts[i];
                     return h;

@@ -48,8 +48,7 @@ public:
     // An image file (jpg, png, ...) decoded to RGBA, scaled down to at most maxPx on its long
     // side. Empty if it can't be read.
     virtual Bitmap image(std::string const& path, int maxPx) = 0;
-    // The title bar a fullscreen window reveals at the top edge: background, traffic lights
-    // (macOS positions: 18 + 20 * i points from the left, radius 6) and the centred title.
+    // The title bar a fullscreen window reveals at the top edge: centred title and right-aligned controls.
     virtual Bitmap titleStrip(std::string const& title, int width, int height, float scale, bool dark) = 0;
     // A mock application's window content, drawn at exactly width x height device pixels.
     virtual Bitmap appContent(AppContentSpec const& spec) { return {}; }   // mock clients only

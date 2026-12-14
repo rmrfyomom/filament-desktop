@@ -10,6 +10,7 @@
 #include <vector>
 
 struct wl_display;
+struct wlr_output;
 struct wlr_allocator;
 struct wlr_buffer;
 struct wlr_renderer;
@@ -60,6 +61,8 @@ public:
 
     // after each output frame: let clients draw their next one
     void framePresented();
+    void sampled(wlr_output* output);
+    void setPreferDark(bool dark) override;
 
 private:
     struct Toplevel;

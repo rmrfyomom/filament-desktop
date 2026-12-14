@@ -21,16 +21,14 @@ public:
         std::vector<int> windowsPerWorkspace;
         std::string appName;
         std::string clock;
-        int battery = 87;
+        int battery = -1;
         bool charging = false;
         int fps = -1;                     // shown left of the status items when >= 0
         int openMenu = -1;                // Menu index whose drop-down is open (stays highlighted)
-        int openStatus = -1;              // the same for a Status item (settings)
     };
     struct Hit {
         enum Kind { None, Bar, Workspace, Menu, Status } kind = None;
-        static constexpr int kThemeToggle = 5;   // Status index of the light/dark switch
-        static constexpr int kSettings = 6;      // ... and of the settings menu
+        enum StatusItem { Clock, Bluetooth, Wifi, Battery, Audio, kThemeToggle, kSettings, Monitor, Count };
         int index = -1;
     };
 
@@ -45,9 +43,8 @@ public:
     float bottom() const;               // lowest point of the bar (top of the work area)
     float2 workspaceCenter(int i) const { return { mPills[size_t(i)].x, 22.0f }; }
     float2 statusCenter(int i) const { return { mStatus[size_t(i)].x, 22.0f }; }
-    // where a drop-down opens: under the item, at its left edge (Menu) or right edge (Status)
+    // Drop-downs open at the left edge of their menu title.
     float2 menuAnchor(int i) const { return { mMenus[size_t(i)].x - mMenus[size_t(i)].w * 0.5f - 7.0f, bottom() + 4.0f }; }
-    float2 statusAnchor(int i) const { return { mStatus[size_t(i)].x + mStatus[size_t(i)].w * 0.5f + 7.0f, bottom() + 4.0f }; }
 
 private:
     struct Item {                        // something laid out horizontally in the bar
@@ -74,7 +71,7 @@ private:
     RoundedBox mBarBox;
     Entity mBar, mBarShadow, mHighlight;
     filament::MaterialInstance *miBar = nullptr, *miShadow = nullptr, *miHighlight = nullptr;
-    Label mLogo, mFps;
+    Label mFps;
     std::vector<Pill> mPills;
     std::vector<Item> mMenus;    // app name + menu titles
     std::vector<Item> mStatus;   // right side, laid out right to left

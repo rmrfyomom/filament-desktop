@@ -3,6 +3,7 @@
 #include <filament/RenderableManager.h>
 #include <math/mat3.h>
 
+#include <algorithm>
 #include <cmath>
 
 using namespace filament;
@@ -23,7 +24,7 @@ constexpr bool kShowShelf = false;
 constexpr float kLiquidBend = 1.4f;   // liquid edge stretch of the active (corner) cube
 constexpr float kLiquidRim = 2.5f;
 constexpr float kDockZ = 3.0f;
-constexpr float kCornerSize = 124.0f;
+constexpr float kCornerSize = 96.0f;
 constexpr float kCornerZ = 3.4f;
 constexpr float kFlightTime = 0.8f;
 constexpr float kIconScale = 0.8f;     // icon billboard size relative to the cube
@@ -143,13 +144,16 @@ void Dock::layout(float dt) {
     size_t n = mItems.size();
     // rest positions decide magnification so the dock doesn't "chase" the pointer
     float total0 = float(n) * (kBase + kGap) + 2.0f * kPad + kSeparator;
-    float start0 = mScreen.wPt * 0.5f - total0 * 0.5f;
+    // Leave room for the spinning cube, even at a large UI scale.
+    float available = std::max(1.f, mScreen.wPt - 144.f);
+    float fit = std::min(1.f, available / total0);
+    float start0 = std::max(144.f, (mScreen.wPt - total0 * fit) * 0.5f);
     mHover = -1;
     for (size_t i = 0; i < n; ++i) {
-        float x0 = start0 + kPad + (float(i) + 0.5f) * (kBase + kGap) + (i + 1 == n ? kSeparator : 0.0f);
+        float x0 = start0 + fit * (kPad + (float(i) + 0.5f) * (kBase + kGap) + (i + 1 == n ? kSeparator : 0.0f));
         float m = 1.0f;
         if (mPointerInside) {
-            float d = (mPointerX - x0) / (kBase + kGap);
+            float d = (mPointerX - x0) / ((kBase + kGap) * fit);
             m = 1.0f + kMagnify * std::exp(-d * d / (2.0f * 1.05f * 1.05f));
         }
         mItems[i].mag.target = m;
@@ -157,17 +161,19 @@ void Dock::layout(float dt) {
     }
     float total = 2.0f * kPad + kSeparator;
     for (auto& it : mItems) total += kBase * it.mag.value + kGap;
-    float x = mScreen.wPt * 0.5f - total * 0.5f + kPad;
+    fit = std::min(1.f, available / total);
+    mShelfLeft = std::max(144.f, (mScreen.wPt - total * fit) * 0.5f);
+    mShelfRight = mShelfLeft + total * fit;
+    float x = mShelfLeft + kPad * fit;
     for (size_t i = 0; i < n; ++i) {
         auto& it = mItems[i];
-        if (i + 1 == n) x += kSeparator;
-        float w = kBase * it.mag.value + kGap;
+        if (i + 1 == n) x += kSeparator * fit;
+        float w = (kBase * it.mag.value + kGap) * fit;
+        it.slotWidth = w;
         it.slotX = x + w * 0.5f;
-        it.sizePt = kBase * it.mag.value;
+        it.sizePt = kBase * it.mag.value * fit;
         x += w;
     }
-    mShelfLeft = mScreen.wPt * 0.5f - total * 0.5f;
-    mShelfRight = mScreen.wPt * 0.5f + total * 0.5f;
     mTopY = shelfTopY(mScreen) - kBase - 12.0f;
 
     if (mPointerInside) {
@@ -177,7 +183,7 @@ void Dock::layout(float dt) {
             if (it.place != Place::Dock) continue;
             float3 c = slotCenter(it);
             float dx = mPointerX - c.x, dy = mPointerY - c.y;
-            if (std::abs(dx) < (it.sizePt + kGap) * 0.5f && dy > -it.sizePt * 0.7f && dy < it.sizePt) {
+            if (std::abs(dx) < it.slotWidth * 0.5f && dy > -it.sizePt * 0.7f && dy < it.sizePt) {
                 if (std::abs(dx) < best) { best = std::abs(dx); mHover = int(i); }
             }
         }
@@ -222,10 +228,10 @@ void Dock::update(Gfx& gfx, float t, float dt, Screen const& screen, State const
     mShelfBox.resize(gfx.engine(), float3{ shelfW * k * 0.5f, kShelfH * k * 0.5f, kShelfDepth * 0.5f });
     {
         float z = kDockZ;
-        float3 p = screen.toWorld(screen.wPt * 0.5f, shelfCenterY(screen), z);
+        float3 p = screen.toWorld((mShelfLeft + mShelfRight) * 0.5f, shelfCenterY(screen), z);
         gfx.setTransform(mShelf, mat4f::translation(p) * mat4f::scaling(float3(screen.scaleAt(z))));
         float zs = kDockZ - kShelfDepth * 0.5f - 0.05f;
-        float3 ps = screen.toWorld(screen.wPt * 0.5f, shelfCenterY(screen) + 4.0f, zs);
+        float3 ps = screen.toWorld((mShelfLeft + mShelfRight) * 0.5f, shelfCenterY(screen) + 4.0f, zs);
         float s = screen.scaleAt(zs);
         float2 rect{ shelfW * k * 0.5f, kShelfH * k * 0.5f + 0.1f };
         float2 quad = rect + float2(0.45f);
@@ -410,7 +416,7 @@ Dock::Hit Dock::hitTest(float x, float y) const {
         auto const& it = mItems[i];
         if (it.place != Place::Dock) continue;
         float3 c = slotCenter(it);
-        if (std::abs(x - c.x) < (it.sizePt + kGap) * 0.5f && y > c.y - it.sizePt * 0.6f &&
+        if (std::abs(x - c.x) < it.slotWidth * 0.5f && y > c.y - it.sizePt * 0.6f &&
             y < shelfTopY(mScreen) + kShelfH) {
             h.item = int(i);
             return h;
@@ -419,7 +425,7 @@ Dock::Hit Dock::hitTest(float x, float y) const {
     // an empty slot (its cube is in the corner) still belongs to its app
     for (size_t i = 0; i < mItems.size(); ++i) {
         auto const& it = mItems[i];
-        if (std::abs(x - it.slotX) < (it.sizePt + kGap) * 0.5f && y > shelfTopY(mScreen) - it.sizePt &&
+        if (std::abs(x - it.slotX) < it.slotWidth * 0.5f && y > shelfTopY(mScreen) - it.sizePt &&
             y < mScreen.hPt) {
             h.item = int(i);
             return h;

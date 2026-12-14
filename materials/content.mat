@@ -13,7 +13,7 @@ material {
     depthWrite : false,
     parameters : [
         { type : sampler2d, name : image },
-        { type : float2, name : sizePx },     // quad size in device pixels
+        { type : float2, name : sizePx, precision : high },     // quad size in device pixels
         { type : float,  name : radiusPx },   // bottom corner radius in device pixels
         { type : float,  name : gain },       // 1 (kept for exposure compensation)
         { type : float,  name : opacity },
@@ -38,14 +38,14 @@ fragment {
             float fx = getNormalizedViewportCoord().x;
             if (clip.y > clip.x && (fx < clip.x || fx > clip.y)) discard;
         }
-        float2 uv = getUV0();
+        highp float2 uv = getUV0();
         float4 c = texture(materialParams_image, uv);   // premultiplied, rgb decoded to linear
         float3 rgb = c.rgb / max(c.a, 1e-4);
         if (materialParams.raw < 0.5) rgb = encodeSrgb(rgb);
-        // rounded bottom corners (uv.y = 0 is the bottom edge)
-        float2 p = uv * materialParams.sizePx;
+        // rounded bottom corners (uv.y = 1 is the bottom edge)
+        highp float2 p = float2(uv.x, 1.0 - uv.y) * materialParams.sizePx;
         float r = materialParams.radiusPx;
-        float2 q = float2(min(p.x, materialParams.sizePx.x - p.x), p.y);
+        highp float2 q = float2(min(p.x, materialParams.sizePx.x - p.x), p.y);
         float corner = 1.0;
         if (q.x < r && q.y < r) corner = saturate(r - length(float2(r) - q) + 0.5);
         float a = c.a * corner * materialParams.opacity;

@@ -37,14 +37,14 @@ fragment {
 
     void material(inout MaterialInputs material) {
         mat3 tbn = getWorldTangentFrame();
-        float3 N0 = tbn[2];
-        float3 V = getWorldViewVector();
-        float nv = saturate(dot(N0, V));
+        highp float3 N0 = normalize(tbn[2]);
+        highp float3 V = normalize(getWorldViewVector());
+        highp float nv = saturate(dot(N0, V));
         // lateral part of the normal (pointing out from the bubble's centre on screen),
         // exaggerated from just off-centre all the way to the rim: the lens
-        float3 side = N0 - V * nv;
-        float band = smoothstep(0.02, 0.9, 1.0 - nv);
-        float3 Nw = normalize(N0 + side * band * materialParams.bend);
+        highp float3 side = N0 - V * nv;
+        highp float band = mix(0.48, 1.0, smoothstep(0.0, 0.9, 1.0 - nv));
+        highp float3 Nw = normalize(N0 + side * band * materialParams.bend);
         material.normal = normalize(float3(dot(tbn[0], Nw), dot(tbn[1], Nw), dot(tbn[2], Nw)));
         prepareMaterial(material);
 

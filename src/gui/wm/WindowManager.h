@@ -18,6 +18,7 @@ struct Window {
     Rect restoreRect;          // geometry before maximize
     Rect fullscreenRestore;    // geometry before fullscreen
     int workspace = 0;
+    bool clientDecorated = false;
     bool minimized = false;
     bool maximized = false;
     bool fullscreen = false;   // covers the whole output, no decorations

@@ -9,6 +9,7 @@
 #include <filament/Engine.h>
 #include <filament/Texture.h>
 
+#include <gio/gio.h>
 #include <algorithm>
 #include <cmath>
 #include <csignal>
@@ -90,7 +91,7 @@ WaylandClients::WaylandClients(wl_display* display, wlr_renderer* renderer, wlr_
                          [this](void* d) { onNewToplevel(static_cast<wlr_xdg_toplevel*>(d)); });
     mNewPopup.connect(&mXdgShell->events.new_popup, [this](void* d) { onNewPopup(static_cast<wlr_xdg_popup*>(d)); });
 
-    // We draw the title bar (traffic lights included): ask clients not to draw their own.
+    // Prefer server decoration unless the client explicitly asks to draw its own.
     auto* kde = wlr_server_decoration_manager_create(display);
     wlr_server_decoration_manager_set_default_mode(kde, WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
     auto* deco = wlr_xdg_decoration_manager_v1_create(display);
@@ -156,6 +157,15 @@ void WaylandClients::onNewToplevel(wlr_xdg_toplevel* xdg) {
     wlr_surface* surface = xdg->base->surface;
 
     t->commit.connect(&surface->events.commit, [this, tp](void*) {
+        if (tp->decoration && tp->id) {
+            auto* window = mWm.find(tp->id);
+            auto mode = tp->decoration->current.mode;
+            bool client = mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
+            if (window && mode && client != window->clientDecorated) {
+                window->clientDecorated = client;
+                configure(tp->id, window->rect.w, window->rect.h - (client || window->fullscreen ? 0 : mShell.titleHeight));
+            }
+        }
         if (tp->xdg->base->initial_commit) {
             // first configure: let the client pick its size; the shell places it on map
             wlr_xdg_toplevel_set_size(tp->xdg, 0, 0);
@@ -197,7 +207,10 @@ void WaylandClients::onNewToplevel(wlr_xdg_toplevel* xdg) {
 
 void WaylandClients::applyDecoration(Toplevel& t) {
     if (t.decoration && t.xdg->base->initialized)
-        wlr_xdg_toplevel_decoration_v1_set_mode(t.decoration, WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+        wlr_xdg_toplevel_decoration_v1_set_mode(t.decoration,
+            t.decoration->requested_mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+                ? WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+                : WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 }
 
 std::string WaylandClients::dockIdFor(std::string const& waylandAppId) const {
@@ -218,12 +231,18 @@ void WaylandClients::onMap(Toplevel& t) {
 
     wlr_box g = geometryOf(t.xdg);
     std::string title = t.xdg->title ? t.xdg->title : t.dockId;
-    WindowId id = mWm.addWindow(t.dockId, title, float(g.width), float(g.height) + mShell.titleHeight);
+    bool client = t.decoration ? t.decoration->current.mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+                               : (appId == "google-chrome" || appId == "chromium" || appId == "google-chrome-stable");
+    float bar = client ? 0.0f : mShell.titleHeight;
+    WindowId id = mWm.addWindow(t.dockId, title, float(g.width), float(g.height) + bar);
+    mWm.find(id)->clientDecorated = client;
     t.id = id;
+    // addWindow activated the new id before find() could resolve it.
+    if (mWm.focused() == id) setActivated(id, true);
     t.reportedW = g.width;
     t.reportedH = g.height;
     // the window manager may have placed it smaller than it asked for (work area): tell it
-    if (Window const* w = mWm.find(id)) configure(id, w->rect.w, w->rect.h - mShell.titleHeight);
+    if (Window const* w = mWm.find(id)) configure(id, w->rect.w, w->rect.h - bar);
     if (t.xdg->requested.fullscreen) mWm.setFullscreen(id, true);
     else if (t.xdg->requested.maximized) mWm.toggleMaximized(id);
     t.signature = 0;   // composite on the next dispatch
@@ -362,6 +381,22 @@ void WaylandClients::key(WindowId id, uint32_t keycode, bool pressed) {
     if (mSeat->keyboard_state.focused_surface != t->xdg->base->surface) setActivated(id, true);
     wlr_seat_keyboard_notify_key(mSeat, nowMs(), keycode,
                                  pressed ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
+}
+
+void WaylandClients::setPreferDark(bool dark) {
+    // The GTK Settings portal watches this key and publishes Appearance.color-scheme.
+    auto* source = g_settings_schema_source_get_default();
+    auto* schema = source ? g_settings_schema_source_lookup(source, "org.gnome.desktop.interface", true) : nullptr;
+    if (!schema) {
+        std::fprintf(stderr, "theme: install gsettings-desktop-schemas to propagate the colour scheme\n");
+        return;
+    }
+    GSettings* settings = g_settings_new_full(schema, nullptr, nullptr);
+    if (!g_settings_set_string(settings, "color-scheme", dark ? "prefer-dark" : "prefer-light"))
+        std::fprintf(stderr, "theme: failed to change color-scheme\n");
+    g_settings_sync();
+    g_object_unref(settings);
+    g_settings_schema_unref(schema);
 }
 
 void WaylandClients::launch(AppInfo const& app) {
@@ -557,6 +592,22 @@ void WaylandClients::finishGpuWork() {
     else if (finish) finish();
     if (prevDisplay != EGL_NO_DISPLAY) eglMakeCurrent(prevDisplay, prevDraw, prevRead, prevContext);
     else eglMakeCurrent(wlr_egl_get_display(egl), EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+}
+
+// Sample the committed state before returning to the event loop. Clients can
+// commit their next buffer while our output fence is still pending.
+void WaylandClients::sampled(wlr_output* output) {
+    auto* top = mWm.find(mWm.topmostOn(mWm.workspace()));
+    for (auto& t : mToplevels) {
+        if (t->dead || !t->mapped || !t->tex) continue;
+        auto* w = mWm.find(t->id);
+        if (!w || w->minimized || w->workspace != mWm.workspace() || (top && top->fullscreen && top != w)) continue;
+        wlr_xdg_surface_for_each_surface(t->xdg->base, [](wlr_surface* s, int, int, void* data) {
+            auto* out = static_cast<wlr_output*>(data);
+            wlr_surface_send_enter(s, out);
+            wlr_presentation_surface_textured_on_output(s, out);
+        }, output);
+    }
 }
 
 void WaylandClients::framePresented() {

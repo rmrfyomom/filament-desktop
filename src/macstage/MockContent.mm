@@ -311,12 +311,12 @@ Bitmap drawTitleStrip(std::string const& title, int width, int height, float sca
         unsigned bg = dark ? 0x0b0a10 : 0xe6e3ee, text = dark ? 0xffffff : 0x1a1a21, line = dark ? 0x1c1a24 : 0xd9d6e2;
         p.rect(0, 0, p.w, p.h, bg);
         p.rect(0, p.h - 1, p.w, 1, line);
-        const unsigned lights[3] = { 0xff5f57, 0xfebc2e, 0x28c840 };
-        for (int i = 0; i < 3; ++i) p.circle(18.0f + 20.0f * float(i), p.h * 0.5f, 6.0f, lights[i]);
+        NSString* glyphs[] = { @"×", @"↙", @"−" };
+        for (int i = 0; i < 3; ++i) p.text(glyphs[i], p.w - 23 - 25*i, p.h * .5f - 9, 14, text);
         NSString* t = [NSString stringWithUTF8String:title.c_str()];
         NSDictionary* attrs = @{ NSFontAttributeName : [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold] };
         float tw = float([t sizeWithAttributes:attrs].width);
-        p.text(t, (p.w - tw) * 0.5f, p.h * 0.5f - 8.0f, 13, text, NSFontWeightSemibold);
+        if (tw < p.w - 168) p.text(t, (p.w - tw) * 0.5f, p.h * 0.5f - 8.0f, 13, text, NSFontWeightSemibold);
         return p.take();
     }
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "shell/Settings.h"
 
 #include "scene/Gfx.h"
 #include "scene/Label.h"
@@ -28,7 +29,7 @@ public:
     };
     static constexpr float kTitleH = 32.0f;
 
-    void create(Gfx& gfx, Theme const& theme, ClientBackend* backend);
+    void create(Gfx& gfx, Theme const& theme, ClientBackend* backend, Settings const& settings);
     void setTheme(Theme const& theme);
     void update(Gfx& gfx, float t, float dt, WindowManager const& wm, Screen const& screen, Dock const& dock);
     void destroy(Gfx& gfx);
@@ -53,6 +54,9 @@ private:
         Entity root, slab, shadow;
         Entity content, occluder;            // overlay view: the client's pixels, the slab's depth
         filament::MaterialInstance* miContent = nullptr;
+        filament::Texture* panel = nullptr;
+        unsigned revision = 0;
+        float panelW = 0, panelH = 0, panelDpr = 0;
         filament::Texture* boundTex = nullptr;
         Spring chrome{ 1, 220, 30 };         // 1 = decorated, 0 = fullscreen (no title bar)
         Entity strip;                        // fullscreen: revealed title strip (overlay)
@@ -90,6 +94,7 @@ private:
     float slotOffset(View const& v) const;   // where its desktop is on screen (points)
 
     Theme mTheme;
+    Settings const* mSettings = nullptr;
     ClientBackend* mBackend = nullptr;
     std::map<WindowId, View> mViews;
     Spring mScroll{ 0, 140, 22 };

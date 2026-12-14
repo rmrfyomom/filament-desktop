@@ -58,7 +58,6 @@ void TopBar::create(Gfx& gfx, Theme const& theme, Screen const& screen) {
     mHighlight = gfx.createRenderable(gfx.quad, miHighlight, { .priority = 2 });
 
     // every text and symbol is crisp: drawn 1:1 in device pixels by the overlay view
-    mLogo.create(gfx, {}, 4, true);
     mFps.create(gfx, {}, 4, true);
 
     for (int i = 0; i < 4; ++i) {
@@ -75,14 +74,14 @@ void TopBar::create(Gfx& gfx, Theme const& theme, Screen const& screen) {
         mMenus[i].kind = Hit::Menu;
         mMenus[i].index = int(i);
     }
-    // status, right to left: clock, control centre, wifi, battery, search, theme, settings
-    mStatus.resize(7);
+    // status, right to left: clock, Bluetooth, Wi-Fi, battery, sound, theme, settings, monitor
+    mStatus.resize(Hit::Count);
     for (size_t i = 0; i < mStatus.size(); ++i) {
         mStatus[i].label.create(gfx, {}, 4, true);
         mStatus[i].kind = Hit::Status;
         mStatus[i].index = int(i);
     }
-    mStatus[3].extra.create(gfx, {}, 4, true);
+    mStatus[Hit::Battery].extra.create(gfx, {}, 4, true);
 }
 
 void TopBar::setTheme(Theme const& theme) {
@@ -130,12 +129,8 @@ void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State con
                                          mat4f::scaling(float3{ quad.x * 2 * s, quad.y * 2 * s, 1 }));
     }
 
-    // ---- left: logo, workspace pills, menus
+    // ---- left: workspace pills, menus
     float x = kMargin + 16.0f;
-    mLogo.setSymbol(gfx, "sparkles", 14.0f, 600, rgba(float4(mTheme.accent, 1.0f)), dpr);
-    placeLabel(gfx, mLogo, x + mLogo.widthPt * 0.5f, cy, labelZ, screen);
-    x += mLogo.widthPt + 12.0f;
-
     for (int i = 0; i < int(mPills.size()); ++i) {
         auto& p = mPills[size_t(i)];
         bool active = i == st.workspace;
@@ -178,11 +173,23 @@ void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State con
     RGBA ic = rgba(mTheme.textPrimary);
     for (size_t i = 0; i < mStatus.size(); ++i) {
         auto& s = mStatus[i];
+        if (i == Hit::Battery && st.battery < 0) {
+            s.w = 0;
+            s.label.setOpacity(0);
+            s.extra.setOpacity(0);
+            continue;
+        }
+        s.label.setOpacity(1);
+        if (i == Hit::Battery) s.extra.setOpacity(1);
         switch (i) {
-            case 0: s.label.setText(gfx, st.clock, primary, dpr); break;
-            case 1: s.label.setSymbol(gfx, "switch.2", 13.0f, 500, ic, dpr); break;
-            case 2: s.label.setSymbol(gfx, "wifi", 13.0f, 500, ic, dpr); break;
-            case 3: {
+            case Hit::Monitor: s.label.setSymbol(gfx, "waveform.path.ecg", 14, 500, ic, dpr); break;
+            case Hit::Clock: s.label.setText(gfx, st.clock, primary, dpr); break;
+            case Hit::Bluetooth:
+                s.label.setSymbol(gfx, "bluetooth", 13.0f, 500, ic, dpr);
+                if (!s.label.tex) s.label.setText(gfx, "BT", primary, dpr);
+                break;
+            case Hit::Wifi: s.label.setSymbol(gfx, "wifi", 13.0f, 500, ic, dpr); break;
+            case Hit::Battery: {
                 s.label.setSymbol(gfx, st.charging ? "battery.100percent.bolt" : batterySymbol(st.battery), 15.0f,
                                   400, ic, dpr);
                 TextStyle ps = primary;
@@ -190,17 +197,17 @@ void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State con
                 s.extra.setText(gfx, std::to_string(st.battery) + "%", ps, dpr);
                 break;
             }
-            case 4: s.label.setSymbol(gfx, "magnifyingglass", 13.0f, 500, ic, dpr); break;
+            case Hit::Audio: s.label.setSymbol(gfx, "speaker.wave.2", 13.0f, 500, ic, dpr); break;
             case Hit::kThemeToggle:   // shows what you'd switch to
                 s.label.setSymbol(gfx, mTheme.kind == Theme::Kind::Dark ? "sun.max.fill" : "moon.fill", 13.0f, 500,
                                   ic, dpr);
                 break;
             case Hit::kSettings: s.label.setSymbol(gfx, "gearshape", 13.0f, 500, ic, dpr); break;
         }
-        float w = s.label.widthPt + (i == 3 ? s.extra.widthPt + 2.0f : 0.0f);
+        float w = s.label.widthPt + (i == Hit::Battery ? s.extra.widthPt + 2.0f : 0.0f);
         s.w = w;
         s.x = rx - w * 0.5f;
-        if (i == 3) {
+        if (i == Hit::Battery) {
             placeLabel(gfx, s.extra, rx - w + s.extra.widthPt * 0.5f, cy, labelZ, screen);
             placeLabel(gfx, s.label, rx - s.label.widthPt * 0.5f, cy, labelZ, screen);
         } else {
@@ -224,7 +231,6 @@ void TopBar::update(Gfx& gfx, float t, float dt, Screen const& screen, State con
     // ---- hover highlight that glides between items (and stays on an open menu's title)
     Hit h = hitTest(mPointerX, mPointerY);
     if (st.openMenu >= 0) h = { Hit::Menu, st.openMenu };
-    else if (st.openStatus >= 0) h = { Hit::Status, st.openStatus };
     Item const* hi = nullptr;
     if (h.kind == Hit::Menu) hi = &mMenus[size_t(h.index)];
     if (h.kind == Hit::Status) hi = &mStatus[size_t(h.index)];
@@ -261,7 +267,7 @@ TopBar::Hit TopBar::hitTest(float x, float y) const {
     for (auto const& m : mMenus)
         if (std::abs(x - m.x) <= m.w * 0.5f + 7.0f) return { Hit::Menu, m.index };
     for (auto const& s : mStatus)
-        if (std::abs(x - s.x) <= s.w * 0.5f + 7.0f) return { Hit::Status, s.index };
+        if (s.w > 0 && std::abs(x - s.x) <= s.w * 0.5f + 7.0f) return { Hit::Status, s.index };
     return h;
 }
 
@@ -287,7 +293,6 @@ void TopBar::destroy(Gfx& gfx) {
     gfx.destroyEntity(mBar);
     gfx.destroyEntity(mBarShadow);
     gfx.destroyEntity(mHighlight);
-    mLogo.destroy(gfx);
     mFps.destroy(gfx);
     for (auto& p : mPills) {
         gfx.destroyEntity(p.entity);

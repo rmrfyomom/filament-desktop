@@ -74,8 +74,7 @@ private:
     bool contentPoint(WindowId id, float x, float y, float& sx, float& sy) const;
     void activateApp(int dockIndex);
     void updateCursor(WindowLayer::Hit const& h);
-    // menus: the menu bar's drop-downs (owner = its Menu index) and the settings (kSettingsMenu)
-    static constexpr int kSettingsMenu = 100;
+    // Drop-downs are owned by the menu bar item at this index.
     std::vector<MenuItem> menuItems(int owner) const;
     void openMenu(int owner);
     void runMenuItem(MenuItem const& item, int part);
@@ -123,9 +122,11 @@ private:
     TopBar mTopBar;
     WindowLayer mWindows;
     MenuPanel mMenu;
-    struct Settings {
-        bool msaa = false, fxaa = false, fps = false;
-    } mSettings;
+    Settings mSettings;
+    void openSettings();
+    void applySettings();
+    void toggleTheme();
+    void launchTool(int row);
     int mFpsFrames = 0;
     double mFpsTime = 0;
     int mFpsShown = 0;
@@ -158,8 +159,8 @@ private:
 
     // time + mock status
     double mTime = 0;
-    int mBattery = 87;
-    double mBatteryClock = 0;
+    int mBattery = -1;
+    double mBatteryClock = 30;
     bool mCharging = false;
 
     ShellOptions mOptions;

@@ -48,11 +48,15 @@ fragment {
         // Liquid lensing on the front and back faces: flat in the middle, but towards the
         // squircle outline the normal used for refraction and highlights rolls outward, like
         // the thick rim of a liquid-glass panel, so what's behind stretches near the edge.
-        float2 q = variable_objPos.xy * 2.0;                 // [-1, 1] across the face
+        highp float2 q = variable_objPos.xy * 2.0;                 // [-1, 1] across the face
         const float n = 5.0;                                 // same superellipse as the mesh
-        float2 aq = max(abs(q), float2(1e-4));
-        float r = pow(pow(aq.x, n) + pow(aq.y, n), 1.0 / n); // 0 centre .. 1 outline
-        float2 dir = normalize(sign(q) * pow(aq, float2(n - 1.0)));
+        highp float2 aq = max(abs(q), float2(1e-4));
+        highp float r = pow(pow(aq.x, n) + pow(aq.y, n), 1.0 / n); // 0 centre .. 1 outline
+        // A fourth-power gradient underflows near the centre on FP16 GPUs.
+        highp float2 scaled = q / max(max(aq.x, aq.y), 1e-4);
+        highp float2 square = scaled * scaled;
+        highp float2 gradient = sign(q) * square * square;
+        highp float2 dir = gradient * inversesqrt(max(dot(gradient, gradient), 1e-8));
         float onCap = step(0.499, abs(variable_objPos.z));
         float capBand = smoothstep(0.4, 1.0, r);
         // The side walls do the same towards their own borders, the rims where they meet the

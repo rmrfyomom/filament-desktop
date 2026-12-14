@@ -59,7 +59,10 @@ bool Shell::init(Host& host, ShellOptions const& options) {
     mOverlayView->setBlendMode(View::BlendMode::TRANSLUCENT);
     mGfx->setOverlayScene(mOverlayScene);
 
-    if (getenv("FD_DARK")) mTheme = Theme::dark();   // start in the dark theme
+    mSettings.load();
+    if (getenv("FD_DARK")) mSettings.theme = "Dark";
+    mUiScale.snap(mSettings.scale * 0.1f);
+    if (mSettings.dark()) mTheme = Theme::dark();
     setupView();
     setQualityLevel(host.lowQuality() ? 3 : 0);
     resize();
@@ -69,7 +72,7 @@ bool Shell::init(Host& host, ShellOptions const& options) {
     link.titleHeight = WindowLayer::kTitleH;
     link.surfaceSize = [this](WindowId id, float w, float h) {
         Window const* win = mWm.find(id);
-        float title = win && win->fullscreen ? 0.0f : WindowLayer::kTitleH;
+        float title = win && (win->fullscreen || win->clientDecorated) ? 0.0f : WindowLayer::kTitleH;
         mWm.adoptSize(id, w, h + title);
     };
     link.beginMove = [this](WindowId id) {
@@ -101,11 +104,17 @@ bool Shell::init(Host& host, ShellOptions const& options) {
         // clients get the content area: the title bar is drawn by us (server-side decoration)
         .configure = [this](WindowId id, float w, float h) {
             Window const* win = mWm.find(id);
-            float title = win && win->fullscreen ? 0.0f : WindowLayer::kTitleH;   // fullscreen: no decorations
+            if (win && win->appId == "settings") return;
+            float title = win && (win->fullscreen || win->clientDecorated) ? 0.0f : WindowLayer::kTitleH;   // fullscreen: no decorations
             mBackend->configure(id, w, std::max(h - title, 1.0f));
         },
         .activated = [this](WindowId id, bool a) { mBackend->setActivated(id, a); },
-        .requestClose = [this](WindowId id) { mBackend->requestClose(id); },
+        .requestClose = [this](WindowId id) {
+            if (id == mSettings.window) {
+                mWm.removeWindow(id);
+                mSettings.window = 0;
+            } else mBackend->requestClose(id);
+        },
     });
 
     mApps = host.apps();
@@ -122,12 +131,13 @@ bool Shell::init(Host& host, ShellOptions const& options) {
     mDock.create(*mGfx, mTheme, mApps, mScreen);
     mTopBar.create(*mGfx, mTheme, mScreen);
     mMenu.create(*mGfx);
-    mWindows.create(*mGfx, mTheme, mBackend.get());
+    mWindows.create(*mGfx, mTheme, mBackend.get(), mSettings);
     updateWorkArea();
     if (options.autoplay) buildAutoplay();
     for (std::string const& spec : options.launch) {
         // "id" or "id:fullscreen": the second form is an app that asks for fullscreen itself
         std::string id = spec.substr(0, spec.find(':'));
+        if (id == "settings") { openSettings(); continue; }
         for (AppInfo app : mApps) {
             if (app.id != id) continue;
             app.fullscreen = spec.find(":fullscreen") != std::string::npos;
@@ -152,6 +162,7 @@ void Shell::applyFog() {
 }
 
 void Shell::setTheme(Theme const& theme) {
+    ++mSettings.revision;
     mTheme = theme;
     mBackend->setPreferDark(theme.kind == Theme::Kind::Dark);   // clients follow the colour scheme
     // Sky, reflections and the sun are baked from the theme: rebuild them.
@@ -173,7 +184,7 @@ void Shell::setTheme(Theme const& theme) {
 void Shell::setupView() {
     View& v = *mView;
     v.setPostProcessingEnabled(true);
-    // MSAA / FXAA: off unless the settings menu turns them on
+    // MSAA / FXAA: off unless the settings window turns them on
     applyRenderSettings();
 
     View::AmbientOcclusionOptions ao;
@@ -258,7 +269,7 @@ void Shell::setUiScale(float target) {
 
 void Shell::updateWorkArea() {
     float top = mTopBar.bottom() + 10.0f;
-    float bottom = mDock.topY() - 4.0f;
+    float bottom = std::min(mDock.topY() - 4.0f, mScreen.hPt - 156.0f);
     mWm.setWorkArea({ 12.0f, top, mScreen.wPt - 24.0f, std::max(bottom - top, 200.0f) });
     mWm.setOutput({ 0.0f, 0.0f, mScreen.wPt, mScreen.hPt });
 }
@@ -338,8 +349,8 @@ void Shell::key(KeyEvent const& k) {
 
 bool Shell::contentPoint(WindowId id, float x, float y, float& sx, float& sy) const {
     Window const* w = mWm.find(id);
-    if (!w) return false;
-    float title = w->fullscreen ? 0.0f : WindowLayer::kTitleH;
+    if (!w || id == mSettings.window) return false;
+    float title = w->fullscreen || w->clientDecorated ? 0.0f : WindowLayer::kTitleH;
     sx = x - w->rect.x;
     sy = y - w->rect.y - title;
     return true;
@@ -355,6 +366,7 @@ void Shell::forwardPointer(float x, float y) {
     WindowLayer::Hit wh = mDrag == Drag::None ? mWindows.hitTest(x, y, mWm) : WindowLayer::Hit{};
     bool overChrome = !fullscreenOnTop() && (mTopBar.hitTest(x, y).kind != TopBar::Hit::None || mDock.hitTest(x, y).any());
     WindowId over = !overChrome && wh.part == WindowLayer::Part::Content ? wh.id : kNoWindow;
+    if (over == mSettings.window) over = kNoWindow;
     if (over != mPointerFocus) {
         if (mPointerFocus) mBackend->pointerLeave(mPointerFocus);
         mPointerFocus = over;
@@ -399,7 +411,7 @@ void Shell::onPointerMove(float x, float y) {
     if (mMenu.isOpen()) {
         mMenu.setPointer(x, y);
         TopBar::Hit th = mTopBar.hitTest(x, y);
-        if (mMenu.owner() != kSettingsMenu && th.kind == TopBar::Hit::Menu && th.index != mMenu.owner())
+        if (th.kind == TopBar::Hit::Menu && th.index != mMenu.owner())
             openMenu(th.index);
     }
 
@@ -418,7 +430,7 @@ void Shell::onPointerMove(float x, float y) {
     }
     // the dock magnifies even under windows' shadows, but not while a window is grabbed
     if (!fsTop) mDock.setPointer(x, y);
-    if (overChrome || dh.item >= 0) updateCursor({});
+    if (overChrome || dh.item >= 0 || (wh.id && wh.id == mSettings.window && wh.part == WindowLayer::Part::Content)) updateCursor({});
     else if (wh.part != WindowLayer::Part::Content) updateCursor(wh);   // over content, the client picks it
 }
 
@@ -435,8 +447,7 @@ void Shell::onPointerDown(float x, float y, int clicks, uint32_t mods) {
         }
         int owner = mMenu.owner();
         mMenu.close();
-        if ((th.kind == TopBar::Hit::Menu && th.index == owner) ||
-            (th.kind == TopBar::Hit::Status && th.index == TopBar::Hit::kSettings && owner == kSettingsMenu))
+        if (th.kind == TopBar::Hit::Menu && th.index == owner)
             return;
     }
     // 1. menu bar
@@ -444,18 +455,29 @@ void Shell::onPointerDown(float x, float y, int clicks, uint32_t mods) {
         mTopBar.press(th);
         if (th.kind == TopBar::Hit::Workspace) mWm.switchWorkspace(th.index);
         if (th.kind == TopBar::Hit::Menu) openMenu(th.index);
-        if (th.kind == TopBar::Hit::Status && th.index == TopBar::Hit::kSettings) openMenu(kSettingsMenu);
+        if (th.kind == TopBar::Hit::Status) {
+            switch (th.index) {
+                case TopBar::Hit::kSettings: openSettings(); break;
+                case TopBar::Hit::Bluetooth: launchTool(Settings::Bluetooth); break;
+                case TopBar::Hit::Wifi: launchTool(Settings::Wifi); break;
+                case TopBar::Hit::Battery: case TopBar::Hit::Monitor: launchTool(Settings::Monitor); break;
+                case TopBar::Hit::Audio: launchTool(Settings::Audio); break;
+            }
+        }
         if (th.kind == TopBar::Hit::Status && th.index == TopBar::Hit::kThemeToggle)
-            setTheme(mTheme.kind == Theme::Kind::Dark ? Theme::light() : Theme::dark());
+            toggleTheme();
         return;
     }
     // 2. dock + corner cube
     Dock::Hit dh = fsTop ? Dock::Hit{} : mDock.hitTest(x, y);
     if (dh.item >= 0) {
-        if (mods & kModAlt) {
+        if (mApps[size_t(dh.item)].id == "settings") { openSettings(); return; }
+        if (mods & (kModAlt | kModCtrl)) {
             // ⌥-click: start a new window of the app fullscreen, as a game would
             AppInfo app = mApps[size_t(dh.item)];
-            app.fullscreen = true;
+            app.fullscreen = (mods & kModAlt) != 0;
+            if (app.id == "chrome" || app.id == "cursor") app.exec += " --new-window";
+            if (app.id == "firefox") app.exec += " --new-window about:blank";
             mDock.bounce(dh.item);
             mBackend->launch(app);
             return;
@@ -472,7 +494,7 @@ void Shell::onPointerDown(float x, float y, int clicks, uint32_t mods) {
         switch (wh.part) {
             case WindowLayer::Part::Close: mWm.close(wh.id); break;
             case WindowLayer::Part::Minimize: mWm.setMinimized(wh.id, true); break;
-            case WindowLayer::Part::Zoom: mWm.toggleFullscreen(wh.id); break;   // green: fullscreen
+            case WindowLayer::Part::Zoom: mWm.toggleFullscreen(wh.id); break;
             case WindowLayer::Part::Title:
                 mWm.focus(wh.id);
                 if (clicks >= 2) {
@@ -498,6 +520,15 @@ void Shell::onPointerDown(float x, float y, int clicks, uint32_t mods) {
                 break;
             case WindowLayer::Part::Content:
                 mWm.focus(wh.id);
+                if (wh.id == mSettings.window) {
+                    float title = w->fullscreen ? 0 : WindowLayer::kTitleH;
+                    int row = mSettings.hit(y - w->rect.y - title, w->rect.h - title);
+                    if (row >= 0) {
+                        mSettings.change(row, x < w->rect.x + w->rect.w - 78 ? -1 : 1);
+                        applySettings();
+                    }
+                    break;
+                }
                 mPointerGrab = wh.id;   // implicit grab until the button is released
                 mBackend->pointerButton(wh.id, kButtonLeft, true);
                 break;
@@ -537,12 +568,17 @@ bool Shell::onShortcut(KeyEvent const& k) {
     bool ctrl = k.mods & kModCtrl;
     bool shift = k.mods & kModShift;
     WindowId f = mWm.focused();
-    // (no ⌘+ / ⌘- / ⌘0: apps zoom with those; the UI scale is in the settings menu)
-    if (mMenu.isOpen() && k.key == kKeyEscape) {
+    // (no ⌘+ / ⌘- / ⌘0: apps zoom with those; the UI scale is in the settings window)
+    if (cmd && k.key == ',') {
+        openSettings();
+    } else if (cmd && k.key == kKeyReturn) {
+        launchTool(Settings::Terminal);
+    } else if (mMenu.isOpen() && k.key == kKeyEscape) {
         mMenu.close();
     } else if (cmd && k.key == 'n') {
         int i = mDock.indexOf(mWm.focusedApp());
-        if (!mApps.empty()) mBackend->launch(i >= 0 ? mApps[size_t(i)] : mApps[0]);
+        if (mWm.focusedApp() == "settings") openSettings();
+        else if (!mApps.empty()) mBackend->launch(i >= 0 ? mApps[size_t(i)] : mApps[0]);
     } else if (cmd && k.key == 'w' && f) {
         mWm.close(f);
     } else if (cmd && k.key == 'm' && f) {
@@ -597,7 +633,6 @@ enum MenuId {
     kUndo, kRedo, kCut, kCopy, kPaste, kSelectAll,
     kFullscreen, kMaximize, kDarkMode, kNextDesktop, kPrevDesktop,
     kMinimize, kMoveToDesktop,   // + desktop index
-    kMsaa = 40, kFxaa, kShowFps, kScale,
 };
 // evdev key codes, for the Edit menu (sent with Ctrl, as Linux apps expect)
 constexpr uint32_t kEvCtrl = 29, kEvShift = 42, kEvZ = 44, kEvX = 45, kEvC = 46, kEvV = 47, kEvA = 30;
@@ -661,28 +696,15 @@ std::vector<MenuItem> Shell::menuItems(int owner) const {
                      { K::Separator },
                      { K::Info, "Full screen", "\u2303\u2318F" },
                      { K::Info, "Close window", "\u2318W" },
+                     { K::Info, "New window here", "Ctrl-click in the dock" },
                      { K::Info, "Open in full screen", "\u2325-click in the dock" } };
-        case kSettingsMenu: {
-            char scale[16];
-            std::snprintf(scale, sizeof(scale), "%d%%", int(std::lround(mUiScale.target * 100.0f)));
-            return { { K::Toggle, "MSAA (4\u00d7)", "", mSettings.msaa, true, kMsaa },
-                     { K::Toggle, "FXAA", "", mSettings.fxaa, true, kFxaa },
-                     { K::Toggle, "Show FPS", "", mSettings.fps, true, kShowFps },
-                     { K::Separator },
-                     { K::Stepper, "Scale", scale, false, true, kScale } };
-        }
     }
     return {};
 }
 
 void Shell::openMenu(int owner) {
-    if (owner == kSettingsMenu) {
-        float2 a = mTopBar.statusAnchor(TopBar::Hit::kSettings);
-        mMenu.open(owner, menuItems(owner), a.x, a.y, true);
-    } else {
-        float2 a = mTopBar.menuAnchor(owner);
-        mMenu.open(owner, menuItems(owner), a.x, a.y);
-    }
+    float2 a = mTopBar.menuAnchor(owner);
+    mMenu.open(owner, menuItems(owner), a.x, a.y);
     mMenu.setPointer(mPointerX, mPointerY);
 }
 
@@ -692,7 +714,8 @@ void Shell::runMenuItem(MenuItem const& item, int part) {
     switch (item.id) {
         case kNewWindow: {
             int i = mDock.indexOf(mWm.focusedApp());
-            if (!mApps.empty()) mBackend->launch(i >= 0 ? mApps[size_t(i)] : mApps[0]);
+            if (mWm.focusedApp() == "settings") openSettings();
+            else if (!mApps.empty()) mBackend->launch(i >= 0 ? mApps[size_t(i)] : mApps[0]);
             break;
         }
         case kCloseWindow: if (f) mWm.close(f); break;
@@ -700,7 +723,7 @@ void Shell::runMenuItem(MenuItem const& item, int part) {
             for (WindowId id : mWm.windowsOfApp(mWm.focusedApp())) mWm.close(id);
             break;
         case kQuitDesktop: mQuit = true; break;
-        case kOpenSettings: openMenu(kSettingsMenu); return;
+        case kOpenSettings: openSettings(); return;
         case kUndo: if (f) sendKeys(f, { kEvCtrl, kEvZ }); break;
         case kRedo: if (f) sendKeys(f, { kEvCtrl, kEvShift, kEvZ }); break;
         case kCut: if (f) sendKeys(f, { kEvCtrl, kEvX }); break;
@@ -710,19 +733,12 @@ void Shell::runMenuItem(MenuItem const& item, int part) {
         case kFullscreen: if (f) mWm.toggleFullscreen(f); break;
         case kMaximize: if (f) mWm.toggleMaximized(f); break;
         case kDarkMode:
-            setTheme(mTheme.kind == Theme::Kind::Dark ? Theme::light() : Theme::dark());
+            toggleTheme();
             keepOpen = true;
             break;
         case kNextDesktop: mWm.switchWorkspace(mWm.workspace() + 1); break;
         case kPrevDesktop: mWm.switchWorkspace(mWm.workspace() - 1); break;
         case kMinimize: if (f) mWm.setMinimized(f, true); break;
-        case kMsaa: mSettings.msaa = !mSettings.msaa; applyRenderSettings(); keepOpen = true; break;
-        case kFxaa: mSettings.fxaa = !mSettings.fxaa; applyRenderSettings(); keepOpen = true; break;
-        case kShowFps: mSettings.fps = !mSettings.fps; keepOpen = true; break;
-        case kScale:
-            if (part) setUiScale(mUiScale.target + 0.1f * float(part));
-            keepOpen = true;
-            break;
         default:
             if (item.id >= kMoveToDesktop && item.id < kMoveToDesktop + WindowManager::kWorkspaceCount && f)
                 carryToWorkspace(f, item.id - kMoveToDesktop);
@@ -730,6 +746,34 @@ void Shell::runMenuItem(MenuItem const& item, int part) {
     }
     if (keepOpen) mMenu.setItems(menuItems(mMenu.owner()));
     else mMenu.close();
+}
+
+void Shell::openSettings() {
+    mMenu.close();
+    if (mSettings.window) {
+        mWm.moveToWorkspace(mSettings.window, mWm.workspace());
+        mWm.focus(mSettings.window);
+    } else {
+        mSettings.window = mWm.addWindow("settings", "Desktop Settings", 460, 510);
+    }
+}
+
+void Shell::toggleTheme() {
+    mSettings.theme = mTheme.kind == Theme::Kind::Dark ? "Light" : "Dark";
+    applySettings();
+}
+
+void Shell::applySettings() {
+    if (!mOptions.autoplay) mSettings.save();
+    applyRenderSettings();
+    setUiScale(mSettings.scale * 0.1f);
+    if (mSettings.dark() != (mTheme.kind == Theme::Kind::Dark))
+        setTheme(mSettings.dark() ? Theme::dark() : Theme::light());
+}
+
+void Shell::launchTool(int row) {
+    auto app = mSettings.launchTool(row);
+    mBackend->launch(app);
 }
 
 void Shell::activateApp(int i) {
@@ -826,10 +870,11 @@ void Shell::buildAutoplay() {
     a.push_back({ 4.3, [=, this] { onPointerUp(); } });
     // hover the dock to show magnification
     a.push_back({ 5.0, [=, this] { float2 p = mDock.anchorOf("docker"); onPointerMove(p.x + 10.0f, p.y); } });
-    // minimize the focused window (Music) with its yellow button
+    // Minimize the focused window.
     a.push_back({ 6.0, [=, this] {
+        if (!mWm.focused()) return;
         Rect r = mWm.find(mWm.focused())->rect;
-        clickAt(r.x + 18.0f + 20.0f, r.y + 16.0f);
+        clickAt(r.x + r.w - 68.0f, r.y + 16.0f);
     } });
     // switch to desktop 2, open a browser there, come back, close the top window
     a.push_back({ 7.0, [=, this] { float2 p = mTopBar.workspaceCenter(1); clickAt(p.x, p.y); } });
@@ -838,11 +883,12 @@ void Shell::buildAutoplay() {
     a.push_back({ 10.2, [=, this] {
         if (!mWm.focused()) return;
         Rect r = mWm.find(mWm.focused())->rect;
-        clickAt(r.x + 18.0f, r.y + 16.0f);
+        clickAt(r.x + r.w - 18.0f, r.y + 16.0f);
     } });
     a.push_back({ 10.6, [=, this] { onPointerMove(mScreen.wPt * 0.5f, mScreen.hPt * 0.5f); } });
-    // resize the focused window from its bottom-right corner, then maximize it with the green button
+    // Resize the focused window from its bottom-right corner.
     a.push_back({ 11.0, [=, this] {
+        if (!mWm.focused()) return;
         Rect r = mWm.find(mWm.focused())->rect;
         mGrabStartX = r.x + r.w - 1.0f;
         mGrabStartY = r.y + r.h - 1.0f;
@@ -860,34 +906,37 @@ void Shell::buildAutoplay() {
         float2 p = mTopBar.statusCenter(TopBar::Hit::kThemeToggle);
         clickAt(p.x, p.y);
     } });
-    // zoom the whole desktop to 120% (the settings menu's scale)
-    a.push_back({ 13.4, [=, this] { setUiScale(1.2f); } });
+    // Zoom the whole desktop to 120%.
+    a.push_back({ 13.4, [=, this] { mSettings.scale = 12; setUiScale(1.2f); } });
     // double-click the title bar: maximize (fill the work area)
     a.push_back({ 12.6, [=, this] {
+        if (!mWm.focused()) return;
         Rect r = mWm.find(mWm.focused())->rect;
         onPointerMove(r.cx(), r.y + 16.0f);
         onPointerDown(r.cx(), r.y + 16.0f, 2);
         onPointerUp();
     } });
-    // green button: fullscreen; then reveal the title strip at the top edge and leave again
+    // expand button: fullscreen; then reveal the title strip at the top edge and leave again
     a.push_back({ 17.0, [=, this] {
+        if (!mWm.focused()) return;
         Rect r = mWm.find(mWm.focused())->rect;
-        clickAt(r.x + 18.0f + 40.0f, r.y + 16.0f);
+        clickAt(r.x + r.w - 43.0f, r.y + 16.0f);
     } });
     a.push_back({ 19.0, [=, this] { onPointerMove(mScreen.wPt * 0.5f, 1.0f); } });
     a.push_back({ 19.4, [=, this] { onPointerMove(mScreen.wPt * 0.5f, 14.0f); } });
-    a.push_back({ 20.5, [=] { clickAt(18.0f + 40.0f, 16.0f); } });
+    a.push_back({ 20.5, [=, this] { clickAt(mScreen.wPt - 43.0f, 16.0f); } });
     // open the Edit menu and hover an item (the next click closes it)
     a.push_back({ 5.3, [=, this] { float2 p = mTopBar.menuAnchor(2); clickAt(p.x + 14.0f, 22.0f); } });
     a.push_back({ 5.5, [=, this] { float2 p = mTopBar.menuAnchor(2); onPointerMove(p.x + 40.0f, p.y + 72.0f); } });
-    // the settings: show the frame rate, leave the menu open
+    // Open Settings and toggle the frame rate.
     a.push_back({ 21.5, [=, this] {
         float2 p = mTopBar.statusCenter(TopBar::Hit::kSettings);
         clickAt(p.x, p.y);
     } });
     a.push_back({ 21.9, [=, this] {
-        float2 p = mTopBar.statusAnchor(TopBar::Hit::kSettings);
-        clickAt(p.x - 60.0f, p.y + 5.0f + 22.0f * 2.5f);
+        if (auto* w = mWm.find(mSettings.window))
+            clickAt(w->rect.x + w->rect.w - 32, w->rect.y + WindowLayer::kTitleH +
+                    Settings::rowCenter(Settings::Fps, w->rect.h - WindowLayer::kTitleH));
     } });
     // the last desktop: the landscape has moved over with the camera
     a.push_back({ 22.4, [=, this] { mMenu.close(); float2 p = mTopBar.workspaceCenter(3); clickAt(p.x, p.y); } });
@@ -928,7 +977,7 @@ bool Shell::frame(float dt) {
         }
     }
     if (mOptions.autoplay) runAutoplay();
-    // the frame rate the settings menu can show, counted over half seconds
+    // the frame rate the settings window can show, counted over half seconds
     mFpsTime += elapsed;
     if (mFpsTime >= 0.5) {
         mFpsShown = int(std::lround(mFpsFrames / mFpsTime));
@@ -962,13 +1011,12 @@ bool Shell::frame(float dt) {
     }
     updateWorkArea();
 
-    // mock battery: drains slowly, charges back up from 20%
-    mBatteryClock += dt;
-    if (mBatteryClock > 45.0) {
+    mBatteryClock += elapsed;
+    if (mBatteryClock >= 15) {
         mBatteryClock = 0;
-        mBattery += mCharging ? 3 : -1;
-        if (mBattery <= 20) mCharging = true;
-        if (mBattery >= 100) { mBattery = 100; mCharging = false; }
+        mBattery = mHost->battery(mCharging);
+        if (mSettings.theme == "Dynamic" && mSettings.dark() != (mTheme.kind == Theme::Kind::Dark))
+            setTheme(mSettings.dark() ? Theme::dark() : Theme::light());
     }
 
     float t = float(mTime);
@@ -984,20 +1032,17 @@ bool Shell::frame(float dt) {
     ts.workspace = mWm.workspace();
     for (int i = 0; i < WindowManager::kWorkspaceCount; ++i) ts.windowsPerWorkspace.push_back(mWm.windowCountOn(i));
     int fi = mDock.indexOf(ds.focusedApp);
-    ts.appName = fi >= 0 ? mApps[size_t(fi)].name : "Desktop";
+    ts.appName = ds.focusedApp == "settings" ? "Settings" : fi >= 0 ? mApps[size_t(fi)].name : "Desktop";
     ts.clock = clockString();
     ts.battery = mBattery;
     ts.charging = mCharging;
     int presented = mHost->presentedFps();
     ts.fps = mSettings.fps ? (presented >= 0 ? presented : mFpsShown) : -1;
-    if (mMenu.isOpen()) {
-        if (mMenu.owner() == kSettingsMenu) ts.openStatus = TopBar::Hit::kSettings;
-        else ts.openMenu = mMenu.owner();
-    }
+    if (mMenu.isOpen()) ts.openMenu = mMenu.owner();
     if (!mDirect) mTopBar.update(*mGfx, t, dt, mScreen, ts);
     if (fullscreenOnTop()) mMenu.close();
     if (mMenu.isOpen()) {   // (the UI scale may have moved the menu bar's items)
-        float2 an = mMenu.owner() == kSettingsMenu ? mTopBar.statusAnchor(TopBar::Hit::kSettings) : mTopBar.menuAnchor(mMenu.owner());
+        float2 an = mTopBar.menuAnchor(mMenu.owner());
         mMenu.setAnchor(an.x, an.y);
     }
     mMenu.update(*mGfx, dt, mScreen, mTheme);

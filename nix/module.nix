@@ -39,6 +39,12 @@ in
       "# id | Name | command | icon | Wayland app_id\n" + lib.concatMapStringsSep "\n" dockLine cfg.dock + "\n";
     # logind gives the session's seat (DRM master, input devices) to the logged-in user
     services.dbus.enable = true;
+    programs.dconf.enable = true;
+    xdg.portal = {
+      enable = true;
+      extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+      config.filament.default = [ "gtk" ];
+    };
     environment.loginShellInit = lib.mkIf cfg.autostart ''
       if [ "$(tty)" = /dev/tty1 ] && [ -z "$WAYLAND_DISPLAY" ] && [ "$(id -u)" != 0 ]; then
         exec filament-desktop-session

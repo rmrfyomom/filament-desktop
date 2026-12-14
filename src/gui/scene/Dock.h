@@ -57,6 +57,7 @@ private:
         Spring hoverRot{ 0.0f, 120.0f, 14.0f };
         Spring dotScale{ 0.0f, 200.0f, 20.0f };
         float slotX = 0;             // layout centre (points)
+        float slotWidth = 78;
         float sizePt = 58;           // current magnified size
         float spin = 0, spinVel = 0;
         Place place = Place::Dock;

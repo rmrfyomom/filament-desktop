@@ -87,8 +87,7 @@ std::vector<std::string> dataDirs() {
 // SF Symbols used by the shell -> freedesktop / Adwaita symbolic icons
 char const* linuxSymbolName(std::string const& sf) {
     static const std::map<std::string, char const*> map = {
-        { "sparkles", "starred-symbolic" },
-        { "switch.2", "emblem-system-symbolic" },
+        { "waveform.path.ecg", "utilities-system-monitor-symbolic" },
         { "wifi", "network-wireless-signal-excellent-symbolic" },
         { "magnifyingglass", "system-search-symbolic" },
         { "moon.fill", "weather-clear-night-symbolic" },
@@ -102,11 +101,14 @@ char const* linuxSymbolName(std::string const& sf) {
         { "xmark", "window-close-symbolic" },
         { "minus", "window-minimize-symbolic" },
         { "plus", "list-add-symbolic" },
+        { "arrow.up.left.and.arrow.down.right", "view-fullscreen-symbolic" },
+        { "bluetooth", "bluetooth-active-symbolic" },
+        { "speaker.wave.2", "audio-volume-high-symbolic" },
         { "terminal.fill", "utilities-terminal-symbolic" },
         { "folder.fill", "folder-symbolic" },
         { "trash.fill", "user-trash-symbolic" },
         { "gearshape.fill", "emblem-system-symbolic" },
-        { "gearshape", "preferences-system-symbolic" },
+        { "gearshape", "emblem-system-symbolic" },
         { "globe.americas.fill", "web-browser-symbolic" },
         { "music.note", "audio-x-generic-symbolic" },
     };
@@ -199,12 +201,6 @@ public:
         setHex(cv.cr, dark ? 0x1c1a24 : 0xd9d6e2);
         cairo_rectangle(cv.cr, 0, h - 1, w, 1);
         cairo_fill(cv.cr);
-        const unsigned lights[3] = { 0xff5f57, 0xfebc2e, 0x28c840 };
-        for (int i = 0; i < 3; ++i) {
-            setHex(cv.cr, lights[i]);
-            cairo_arc(cv.cr, 18.0 + 20.0 * i, h * 0.5, 6.0, 0, 2 * M_PI);
-            cairo_fill(cv.cr);
-        }
         Bitmap strip = cv.take();
         TextStyle ts;
         ts.size = 13.0f;
@@ -212,7 +208,12 @@ public:
         ts.monospacedDigits = false;
         ts.color = dark ? RGBA{ 1, 1, 1, 1 } : RGBA{ 0.1f, 0.1f, 0.13f, 1 };
         Bitmap t = text(title, ts, scale);
-        blit(strip, t, (width - t.width) / 2, (height - t.height) / 2);
+        if (t.width < width - 168 * scale) blit(strip, t, (width - t.width) / 2, (height - t.height) / 2);
+        const char* glyphs[] = { "×", "↙", "−" };
+        for (int i = 0; i < 3; ++i) {
+            Bitmap icon = text(glyphs[i], ts, scale);
+            blit(strip, icon, width - int((18 + 25*i)*scale) - icon.width/2, (height-icon.height)/2);
+        }
         return strip;
     }
 

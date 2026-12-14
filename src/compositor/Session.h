@@ -53,6 +53,7 @@ public:
     void frameRendered(filament::Engine& engine, filament::Renderer& renderer, int width, int height) override;
     bool lowQuality() const override { return mLowQuality; }
     float sceneScale() const override { return mSupersample ? 1.5f : Host::sceneScale(); }
+    int battery(bool& charging) const override;
     int presentedFps() const override { return mPresentedFps; }
     Output output() const override;
     void setCursor(CursorShape shape) override;

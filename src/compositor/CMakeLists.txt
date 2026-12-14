@@ -4,7 +4,7 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(COMPOSITOR_DEPS REQUIRED IMPORTED_TARGET
     wlroots-0.19 wayland-server xkbcommon pixman-1 libdrm
-    pangocairo cairo librsvg-2.0 gdk-pixbuf-2.0)
+    gio-2.0 pangocairo cairo librsvg-2.0 gdk-pixbuf-2.0)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 pkg_get_variable(WAYLAND_SCANNER wayland-scanner wayland_scanner)
 

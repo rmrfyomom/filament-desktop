@@ -20,6 +20,8 @@
 #include <string>
 #include <cstdio>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <unistd.h>
 #include <xf86drm.h>
 
@@ -148,6 +150,7 @@ bool Session::start() {
     } else {
         std::printf("filament-desktop: rendering on the CPU (no dmabuf-capable GPU renderer)\n");
     }
+    wlr_presentation_create(mDisplay, mBackend, 1);
     mLayout = wlr_output_layout_create(mDisplay);
     mSeat = wlr_seat_create(mDisplay, "seat0");
 
@@ -195,6 +198,11 @@ bool Session::start() {
     mSocket = socket;
     setenv("WAYLAND_DISPLAY", socket, 1);   // for the apps we launch
     unsetenv("DISPLAY");
+    setenv("XDG_CURRENT_DESKTOP", "Filament", 1);
+    setenv("XDG_SESSION_TYPE", "wayland", 1);
+    if (getenv("DBUS_SESSION_BUS_ADDRESS") &&
+        std::system("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE") != 0)
+        std::fprintf(stderr, "theme: could not publish the Wayland session environment\n");
 
     if (!wlr_backend_start(mBackend)) return false;
     return mOutput != nullptr;
@@ -206,7 +214,15 @@ void Session::onNewOutput(wlr_output* output) {
     wlr_output_state st;
     wlr_output_state_init(&st);
     wlr_output_state_set_enabled(&st, true);
-    if (wlr_output_mode* mode = wlr_output_preferred_mode(output)) wlr_output_state_set_mode(&st, mode);
+    if (wlr_output_mode* mode = wlr_output_preferred_mode(output)) {
+        wlr_output_mode* candidate;
+        wl_list_for_each(candidate, &output->modes, link) {
+            if (candidate->width == mode->width && candidate->height == mode->height &&
+                candidate->refresh > mode->refresh) mode = candidate;
+        }
+        wlr_output_state_set_mode(&st, mode);
+        if (!wlr_output_test_state(output, &st)) wlr_output_state_set_mode(&st, wlr_output_preferred_mode(output));
+    }
     wlr_output_commit_state(output, &st);
     wlr_output_state_finish(&st);
     mOutput = output;
@@ -319,6 +335,21 @@ void Session::setCursor(CursorShape shape) {
     wlr_cursor_set_xcursor(mCursor, mXcursor, names[int(shape)]);
 }
 
+int Session::battery(bool& charging) const {
+    std::error_code ec;
+    for (auto& supply : std::filesystem::directory_iterator("/sys/class/power_supply", ec)) {
+        std::string type, status, scope;
+        std::ifstream(supply.path() / "type") >> type;
+        std::ifstream(supply.path() / "scope") >> scope;
+        int percent;
+        if (type != "Battery" || scope == "Device" || !(std::ifstream(supply.path() / "capacity") >> percent)) continue;
+        std::ifstream(supply.path() / "status") >> status;
+        charging = status == "Charging";
+        return percent;
+    }
+    return -1;
+}
+
 Host::Output Session::output() const {
     int w = mOutput ? mOutput->width : 1440, h = mOutput ? mOutput->height : 900;
     return { w, h, float(w) / mScale, float(h) / mScale };
@@ -341,6 +372,7 @@ filament::SwapChain* Session::createSwapChain(filament::Engine& engine, uint64_t
 }
 
 void Session::frameRendered(filament::Engine& engine, filament::Renderer& renderer, int width, int height) {
+    if (mClients && mOutput) mClients->sampled(mOutput);
     if (mGpu) return;   // already on its way to the screen
     mEngine = &engine;
     size_t size = size_t(width) * height * 4;

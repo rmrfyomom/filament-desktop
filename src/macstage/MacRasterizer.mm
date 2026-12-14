@@ -187,6 +187,17 @@ public:
 
     Bitmap symbol(std::string const& name, float pointSize, int weight, RGBA color, float scale) override {
         @autoreleasepool {
+            if (name == "bluetooth") {
+                int side = int(std::ceil((pointSize + 5) * scale));
+                Canvas cv(side, side);
+                CGContextScaleCTM(cv.ctx, side / 18.0, side / 18.0);
+                CGContextSetRGBStrokeColor(cv.ctx, color.r, color.g, color.b, color.a);
+                CGContextSetLineWidth(cv.ctx, 1.5);
+                CGPoint points[] = { {5,5}, {13,12.5}, {9,16}, {9,2}, {13,5.5}, {5,13} };
+                CGContextAddLines(cv.ctx, points, 6);
+                CGContextStrokePath(cv.ctx);
+                return cv.take();
+            }
             NSImage* img = symbolImage(name, pointSize, weight);
             if (!img) return {};
             NSSize sz = img.size;

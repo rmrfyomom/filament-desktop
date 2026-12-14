@@ -39,6 +39,7 @@ public:
     virtual bool lowQuality() const { return false; }
 
     virtual float sceneScale() const { return lowQuality() ? 0.75f : 1.0f; }
+    virtual int battery(bool& charging) const { return -1; }
     virtual int presentedFps() const { return -1; }
 
     // ---- output
